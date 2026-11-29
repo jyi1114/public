@@ -1267,7 +1267,7 @@ function buildCands() {
   }
   const keys = new Set(state.tx.map(t => t.import_key).filter(Boolean)), multi = {};
   state.tx.forEach(t => { if (t.import_key && /^(cd|bn|nv|pp|cb|lw|lc|op|oc|od)\|/.test(t.import_key)) return; const k = `${t.tx_date}|${t.amount}|${t.kind}`; multi[k] = (multi[k] || 0) + 1; });
-  const cardBase = {}, isCd = c => (c.import_key || '').startsWith('cd|'), baseOf = c => c.import_key.split('|').slice(0, 4).join('|');
+  const cardBase = {}, isCd = c => /^(cd|lc|lw)\|/.test(c.import_key || ''), baseOf = c => { const p = c.import_key.split('|'), b = p.slice(0, 4).join('|'); return p[0] === 'cd' ? b : b + '|' + (((p[4] || '').match(/(적립|사용|결제)$/) || [''])[0]); };   // 대전사랑(lc 캐시백·lw 결제/충전)도 승인 시각이 빠진 파일이 있어 시각 없이 날짜·금액·사용처·구분으로 짝지음
   state.tx.forEach(t => { if (isCd(t)) { const b = baseOf(t); cardBase[b] = (cardBase[b] || 0) + 1; } });
   cands.forEach(c => {
     if (keys.has(c.import_key)) { c._dup = true; c._kdup = true; if (isCd(c) && cardBase[baseOf(c)] > 0) cardBase[baseOf(c)]--; }
