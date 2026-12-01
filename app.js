@@ -122,7 +122,23 @@ function natureOf(t) {
   if (tags.includes('고정')) return '고정';
   return state.rules[cat] || '변동';
 }
-function prep() { state.rulesN = Object.fromEntries(Object.entries(state.rules).map(([k, v]) => [normCls(k), v])); state.tx.forEach(t => { t.cls = normCls(t.cls); t._n = natureOf(t); t._m = t.tx_date.slice(0, 7); t.amount = Number(t.amount); }); state.tx.sort((a, b) => a.tx_date < b.tx_date ? 1 : a.tx_date > b.tx_date ? -1 : (a.created_at < b.created_at ? 1 : -1)); }
+function prep() { state.rulesN = Object.fromEntries(Object.entries(state.rules).map(([k, v]) => [normCls(k), v])); state.tx.forEach(t => { t.cls = normCls(t.cls); t._n = natureOf(t); t._m = t.tx_date.slice(0, 7); t.amount = Number(t.amount); }); state.tx.sort((a, b) => a.tx_date < b.tx_date ? 1 : a.tx_date > b.tx_date ? -1 : (a.created_at < b.created_at ? 1 : -1)); state.dup = dupInfo(); }
+function dupInfo() {   // 확인 필요: 지출끼리 금액이 같고 날짜가 하루 이내인 쌍 (settings.dupOk에 '중복 아님'으로 저장된 쌍은 제외)
+  const ok = new Set(state.settings.dupOk || []), by = {}, pairs = [], of = {};
+  state.tx.forEach(t => { if (isSpend(t) && t.amount > 0) (by[t.amount] ??= []).push(t); });
+  Object.values(by).forEach(a => {
+    if (a.length < 2) return;
+    a.sort((x, y) => x.tx_date < y.tx_date ? -1 : x.tx_date > y.tx_date ? 1 : 0);
+    for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) {
+      if (dnum(a[j].tx_date) - dnum(a[i].tx_date) > 1) break;
+      if (ok.has(dupKey(a[i], a[j]))) continue;
+      if (a[i].import_key && a[j].import_key && a[i].source === a[j].source && (a[i].created_at || '').slice(0, 16) === (a[j].created_at || '').slice(0, 16)) continue;   // 같은 파일에서 한꺼번에 들어온 줄끼리는 실제 반복 결제라 제외
+      pairs.push([a[i], a[j]]); (of[a[i].id] ??= []).push(a[j]); (of[a[j].id] ??= []).push(a[i]);
+    }
+  });
+  return { pairs, of };
+}
+const dupKey = (a, b) => [String(a.id), String(b.id)].sort().join('|');
 const isSpend = t => t.kind === 'expense' && t._n !== '제외';
 const monthsOf = () => [...new Set(state.tx.map(t => t._m))].sort().reverse();
 
@@ -208,7 +224,7 @@ function wireForm(p) {
 const view = () => $('#view');
 function rowHtml(t, showDate) {
   const inc = t.kind === 'income', ex = t._n === '제외';
-  return `<div class="item ${ex ? 'ex' : ''}" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(t.place || t.memo || (inc ? '수입' : '(사용처 없음)'))}</div>
+  return `<div class="item ${ex ? 'ex' : ''}" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(t.place || t.memo || (inc ? '수입' : '(사용처 없음)'))}${state.dup && state.dup.of[t.id] ? `<span class="tag warn" data-act="dupOpen" data-id="${t.id}" role="button" tabindex="0" style="margin-left:6px;cursor:pointer;vertical-align:1px">확인 필요</span>` : ''}</div>
     <div class="s">${showDate ? `<span class="d">${mmdd(t.tx_date)}</span>` : ''}${esc(t.cls.replace('>', ' › ') || '미분류')} · ${inc ? '' : payLabel(t.pay)}${t.tag ? ' · ' + esc(t.tag) : ''}${ex ? ' · 제외' : ''}</div></div>
     <div class="a ${inc ? 'pos' : ''}">${inc ? '+' : '−'}${Math.round(t.amount).toLocaleString('ko-KR')}</div></div>`;
 }
@@ -277,7 +293,8 @@ function renderHistoryBody() {
   const q = state.hQuery.trim().toLowerCase(), flat = state.hSort === 'high' || state.hSort === 'low';
   const cmpDate = (a, b) => a.tx_date < b.tx_date ? 1 : a.tx_date > b.tx_date ? -1 : ((a.created_at || '') < (b.created_at || '') ? 1 : (a.created_at || '') > (b.created_at || '') ? -1 : 0);
   const kindOk = t => !F.kind || (F.kind === 'expense' ? isSpend(t) : F.kind === 'income' ? t.kind === 'income' : t.kind === 'expense' && !isSpend(t));
-  const list = state.tx.filter(t => kindOk(t) && (!F.month || t._m === F.month) && (!F.cats.length || F.cats.includes(hCatKey(t)))
+  const D = state.dup || { pairs: [], of: {} }; if (state.hDupOnly && !D.pairs.length) state.hDupOnly = false;
+  const list = state.hDupOnly ? state.tx.filter(t => D.of[t.id]) : state.tx.filter(t => kindOk(t) &&(!F.month || t._m === F.month) && (!F.cats.length || F.cats.includes(hCatKey(t)))
     && (!q || (q === '미분류' ? t.kind === 'expense' && catOf(t) === '미분류' : q === '일반' ? isSpend(t) && catOf(t) !== '미분류' && (subOf(t) || '일반') === '일반' : q.endsWith('>일반') ? isSpend(t) && (subOf(t) || '일반') === '일반' && catOf(t) === q.slice(0, -3) : (t.place +' ' + t.memo + ' ' + t.cls).toLowerCase().includes(q))));
   list.sort(state.hSort === 'old' ? (a, b) => -cmpDate(a, b) : state.hSort === 'high' ? (a, b) => (b.amount - a.amount) || cmpDate(a, b) : state.hSort === 'low' ? (a, b) => (a.amount - b.amount) || cmpDate(a, b) : cmpDate);
   const exp = list.filter(isSpend).reduce((s, t) => s + t.amount, 0), inc = list.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0);
@@ -288,7 +305,7 @@ function renderHistoryBody() {
     if (!flat && t.tx_date !== last) { last = t.tx_date; const day = dayTot[last]; body += `<div class="dayh"><span>${mmdd(last)} (${wdOf(last)})</span><span>${day ? won(day) : ''}</span></div>`; }
     body += rowHtml(t, flat);
   });
-  $('#hBody').innerHTML = `<div class="card"><div class="sum"><div class="sumk ${F.kind === 'expense' ? 'on' : ''}" data-kind="expense">지출<b>${won(exp)}</b></div><div class="sumk ${F.kind === 'income' ? 'on' : ''}" data-kind="income">수입<b class="pos">${won(inc)}</b></div><div>건수<b>${list.length}건</b></div></div></div>
+  $('#hBody').innerHTML = `${D.pairs.length ? `<div class="banner warn" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>⚠ 날짜·금액이 같은 지출(하루 차이 포함) <b>${D.pairs.length}</b>쌍 · 확인이 필요해요</span><button type="button" class="btn sec sm" data-act="dupOnly" style="margin:0">${state.hDupOnly ? '전체 보기' : '확인 필요만 보기'}</button></div>` : ''}<div class="card"><div class="sum"><div class="sumk ${F.kind === 'expense' ? 'on' : ''}" data-kind="expense">지출<b>${won(exp)}</b></div><div class="sumk ${F.kind === 'income' ? 'on' : ''}" data-kind="income">수입<b class="pos">${won(inc)}</b></div><div>건수<b>${list.length}건</b></div></div></div>
     <div class="card"><div class="lhead"><span></span><select id="hSort">${Object.entries(HSORTS).map(([v, l]) => `<option value="${v}" ${v === state.hSort ? 'selected' : ''}>${l}</option>`).join('')}</select></div>${body || '<div class="note">조건에 맞는 내역이 없습니다.</div>'}${rest > 0 ? `<button class="btn sec" data-act="hMore">더 보기 (${rest}건 남음)</button>` : ''}</div>`;
   $('#hSort').onchange = e => { state.hSort = e.target.value; state.hLimit = 200; renderHistoryBody(); };
   $('#hBody').querySelectorAll('.sumk').forEach(el => el.onclick = () => {
@@ -917,6 +934,26 @@ const handlers = {
     if (!confirm('이 내역을 삭제할까요?')) return;
     await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => x.id !== el.dataset.id); prep(); closeModal(); toast('삭제됨'); render();
   }),
+  dupOnly: () => { state.hDupOnly = !state.hDupOnly; state.hLimit = 200; renderHistoryBody(); },
+  dupOpen: el => {
+    const t = state.tx.find(x => String(x.id) === el.dataset.id); if (!t || !state.dup.of[t.id]) return;
+    const group = [t, ...state.dup.of[t.id]].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
+    const srcL = s => ({ app: '직접 입력', card: '카드 파일', bank: '은행 파일', localpay: '대전사랑 파일', onnuri: '온누리 파일', naver: '네이버가계부' })[s] || s || '직접 입력';
+    const at = c => c ? new Date(c).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-';
+    openModal(`<h2 style="margin:0 0 6px;font-size:16px">${won(t.amount)} 지출 ${group.length}건 비교</h2>
+      <div class="note" style="margin:0 0 10px">같은 결제가 두 번 들어갔다면 한쪽을 지우세요. 카드·은행 파일 쪽이 정보가 더 많아 남기기 좋아요. 따로 낸 돈이면 '중복 아님'을 누르세요.</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">${group.map(x => `<div style="border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:3px;min-width:0">
+        <div style="font-weight:700;font-size:18px">${won(x.amount)}</div>
+        <div class="note" style="margin:0">날짜 ${mmdd(x.tx_date)}</div>
+        <div class="note" style="margin:0">사용처 ${esc(x.place || x.memo || '-')}</div>
+        <div class="note" style="margin:0">분류 ${esc((x.cls || '미분류').replace('>', ' › '))} · ${payLabel(x.pay)}</div>
+        <div class="note" style="margin:0">출처 ${srcL(x.source)} · 올린 시각 ${at(x.created_at)}</div>
+        ${x.memo && x.memo !== x.place ? `<div class="note" style="margin:0">메모 ${esc(x.memo)}</div>` : ''}
+        <button class="btn del" data-act="dupDel" data-id="${x.id}" style="margin-top:8px">이 줄 삭제</button></div>`).join('')}</div>
+      <button class="btn" data-act="dupOk" data-ids="${group.map(x => x.id).join(',')}">중복 아님 (다시 안 띄우기)</button><button class="btn sec" data-act="closeModal">닫기</button>`);
+  },
+  dupDel: el => run(async () => { if (!confirm('이 내역을 삭제할까요?')) return; await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => String(x.id) !== el.dataset.id); prep(); closeModal(); toast('삭제됨'); render(); }),
+  dupOk: el => run(async () => { const ids = el.dataset.ids.split(','), g = state.tx.filter(x => ids.includes(String(x.id))), add = []; for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) add.push(dupKey(g[i], g[j])); const dupOk = [...new Set([...(state.settings.dupOk || []), ...add])].slice(-500), merged = { ...state.settings, dupOk }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; prep(); closeModal(); toast('중복 아님으로 표시했어요'); render(); }),
   closeModal: () => closeModal(),
   hMore: () => { state.hLimit = (state.hLimit || 200) + 200; renderHistoryBody(); },
   saveSettings: () => run(async () => {
