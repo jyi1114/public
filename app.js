@@ -166,19 +166,26 @@ function payments(today) {   // 첫 결제월부터 (오늘 달 + 2개월)까지
   }
   return list;
 }
+const inBill = (t, p) => { const m = (state.settings.billMoves || {})[t.id]; return m ? m === p.ym : t.tx_date >= p.start && t.tx_date <= p.end; };   // 카드 내역이 이 결제 청구분인가: 직접 옮긴 기록이 있으면 그것, 없으면 사용일 기준
 const nextPayIdx = (list, today) => { const i = list.findIndex(p => p.pay > today); return i < 0 ? list.length - 1 : i; };   // 결제일 당일에는 다음 결제가 기본 (21일 루틴은 출금 후 잔액을 기록)
 
 // ---------- forms ----------
 function formHtml(p, t) {
   t = t || { kind: 'expense', tx_date: todayISO(), amount: '', pay: 'card', place: '', memo: '', cls: '', tag: '' };
   const inc = t.kind === 'income', cat = inc || !t.cls ? '' : catOf(t), sub = inc ? '' : subOf(t);
+  let billHtml = '';
+  if (t.id) {   // 수정 화면에서만: 카드 내역이 속할 결제를 직접 고르기
+    const pl = payments(todayISO()), mdp = iso => `${+iso.slice(5, 7)}.${+iso.slice(8, 10)}`, cur = (state.settings.billMoves || {})[t.id] || '';
+    let ai = pl.findIndex(x => t.tx_date >= x.start && t.tx_date <= x.end); if (ai < 0) ai = t.tx_date < pl[0].start ? 0 : pl.length - 1;
+    billHtml = `<div id="${p}billWrap" ${t.pay === 'card' ? '' : 'hidden'}><label class="f">청구 결제</label><select id="${p}bill"><option value="" ${cur ? '' : 'selected'}>자동 (사용일 기준: ${mdp(pl[ai].pay)} 결제)</option>${pl.slice(Math.max(0, ai - 2), ai + 4).map(x => `<option value="${x.ym}" ${x.ym === cur ? 'selected' : ''}>${mdp(x.pay)} 결제</option>`).join('')}</select><div class="note">카드사가 결제일을 바꿔 다음 결제로 넘어갈 때만 바꾸세요</div></div>`;
+  }
   const cats = allCats(); if (cat && !cats.includes(cat)) cats.unshift(cat);
   const incCat = inc ? (subOf(t) || INCOME_CATS[0]) : INCOME_CATS[0];
   return `<div data-form="${p}">
     <div class="seg" data-grp="kind"><button type="button" data-val="expense" class="${inc ? '' : 'on'}">지출</button><button type="button" data-val="income" class="${inc ? 'on' : ''}">수입</button></div>
     <label class="f">금액</label><input class="amt" id="${p}amount" inputmode="numeric" placeholder="0" value="${t.amount ? Number(t.amount).toLocaleString('ko-KR') : ''}" autocomplete="off">
     <div><label class="f">날짜</label><input id="${p}date" type="date" value="${esc(t.tx_date)}"></div>
-      <div id="${p}payWrap" ${inc ? 'hidden' : ''}><label class="f">결제수단</label><div class="seg" data-grp="pay"><button type="button" data-val="card" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'card' ? 'on' : ''}">카드</button><button type="button" data-val="cash" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'cash' ? 'on' : ''}">현금·계좌</button><button type="button" data-val="prepaid" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'prepaid' ? 'on' : ''}">대전사랑</button><button type="button" data-val="onnuri" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'onnuri' ? 'on' : ''}">온누리</button></div></div>
+      <div id="${p}payWrap" ${inc ? 'hidden' : ''}><label class="f">결제수단</label><div class="seg" data-grp="pay"><button type="button" data-val="card" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'card' ? 'on' : ''}">카드</button><button type="button" data-val="cash" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'cash' ? 'on' : ''}">현금·계좌</button><button type="button" data-val="prepaid" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'prepaid' ? 'on' : ''}">대전사랑</button><button type="button" data-val="onnuri" style="font-size:14px;padding:10px 4px;white-space:nowrap" class="${t.pay === 'onnuri' ? 'on' : ''}">온누리</button></div>${billHtml}</div>
     <div id="${p}expWrap" ${inc ? 'hidden' : ''}>
       <label class="f">사용처</label><input id="${p}place" list="${p}places" value="${esc(t.place)}" autocomplete="off" placeholder="예: 스타벅스">
       <datalist id="${p}places">${[...new Set(state.tx.map(x => x.place).filter(Boolean))].slice(0, 300).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -206,6 +213,7 @@ function wireForm(p) {
   root.querySelectorAll('.seg').forEach(seg => seg.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    if (seg.dataset.grp === 'pay' && q('billWrap')) q('billWrap').hidden = b.dataset.val !== 'card';
     if (seg.dataset.grp === 'kind') { const inc = b.dataset.val === 'income'; q('payWrap').hidden = inc; q('expWrap').hidden = inc; q('incWrap').hidden = !inc; }
   }));
   q('amount').addEventListener('input', e => { const d = e.target.value.replace(/\D/g, ''); e.target.value = d ? Number(d).toLocaleString('ko-KR') : ''; });
@@ -395,7 +403,8 @@ function viewAnalysis() {
   const pc = opts.find(p => p.ym === state.pSel) || opts[di], ci = pl.indexOf(pc), prev = pl[ci - 1], isDef = ci === di, past = pc.pay <= today && !isDef, upc = !past;
   const dday = Math.max(0, Math.ceil(dnum(pc.pay) - dnum(today))), mdOf = iso => `${+iso.slice(5, 7)}.${+iso.slice(8, 10)}`, dd = x => x.replace(/-/g, '.');
   const cashCalc = p => {   // 결제 p의 청구 예정액·통장 잔액 계산
-    const pv = pl[pl.indexOf(p) - 1], its = spend.filter(t => t.pay === 'card' && t.tx_date >= p.start && t.tx_date <= p.end), bill0 = its.reduce((s, t) => s + t.amount, 0);
+    const pv = pl[pl.indexOf(p) - 1], its = spend.filter(t => t.pay === 'card' && inBill(t, p)), bill0 = its.reduce((s, t) => s + t.amount, 0);
+    const BM = S.billMoves || {}, mvIn = its.filter(t => BM[t.id] && !(t.tx_date >= p.start && t.tx_date <= p.end)), mvOut = spend.filter(t => t.pay === 'card' && BM[t.id] && BM[t.id] !== p.ym && t.tx_date >= p.start && t.tx_date <= p.end);   // 직접 옮긴 내역: 이 결제로 들어온 것 / 다른 결제로 나간 것
     const inProg = today < p.end, ptotal = dnum(p.end) - dnum(p.start) + 1, el = Math.min(Math.max(dnum(today), dnum(p.start)), dnum(p.end)) - dnum(p.start) + 1;
     const isFix = t => t.tx_date > today || /할부/.test((t.place || '') + (t.tag || '')) || t.amount >= BIG_SPEND, fix = its.filter(isFix).reduce((s, t) => s + t.amount, 0), reg = bill0 - fix;   // 할부·미래 날짜·큰 지출은 늘리지 않음
     const est = inProg && el >= 5 ? fix + reg / el * ptotal : null;
@@ -406,9 +415,10 @@ function viewAnalysis() {
     if (bs) bal = { date: bs.date, v: Number(bs.balance), src: `통장 잔액 기록 ${dd(bs.date)}`, manual: true };
     else if (ba) bal = { date: ba.date, v: Number(ba.balance), src: `은행 거래내역 ${dd(ba.date)}` };
     if (!bs && state.asset) { const M = aMonths(), L = M[M.length - 1]; if (L && L.date != null) { const ad = aToDate(L.date).toISOString().slice(0, 10); if (inWin(ad) && (!bal || ad > bal.date)) bal = { date: ad, v: (L.debt < 0 ? L.debt : (L.cash || 0)), src: `자산 시트 ${dd(ad)} 기준` }; } }
-    return { bill0, inProg, ptotal, el, est, fix, reg, bill: bill0, bal, hasAuto: !!ba };   // 청구 예정액 = 지금까지 카드 사용액 (이 속도면 예상은 참고 문구로만)
+    return { bill0, inProg, ptotal, el, est, fix, reg, bill: bill0, bal, hasAuto: !!ba, mvIn, mvOut };   // 청구 예정액 = 지금까지 카드 사용액 (이 속도면 예상은 참고 문구로만)
   };
-  const { bill0, inProg, ptotal, el, est, fix, reg, bill, bal, hasAuto } = cashCalc(pc), lbl = inProg ? ' (현재까지)' : '';
+  const { bill0, inProg, ptotal, el, est, fix, reg, bill, bal, hasAuto, mvIn, mvOut } = cashCalc(pc), lbl = inProg ? ' (현재까지)' : '';
+  const mvSum = a => a.reduce((s, t) => s + t.amount, 0), mvParts = [mvIn.length ? `다른 결제에서 옮겨 온 ${mvIn.length}건 ${won(mvSum(mvIn))}` : '', mvOut.length ? `다른 결제로 옮긴 ${mvOut.length}건 ${won(mvSum(mvOut))}` : ''].filter(Boolean), mvNote = mvParts.length ? `<div class="note">${mvParts.join(' · ')}</div>` : '';
   const has21 = upc && pc.pay.slice(8, 10) === '21', [ty, tm] = today.split('-').map(Number);
   const mid21 = upc && !has21 && [0, 1, 2].some(k => { const d = isoOf(Date.UTC(ty, tm - 1 + k, 21) / 86400000); return today < d && d < pc.pay; });
   let cashRows = `<table><tr><td>청구 예정액${lbl}</td><td><b>${won(bill)}</b></td></tr></table><div class="note">이 결제 기간의 통장 잔액을 기록하면 판정이 나와요.</div>`;
@@ -447,6 +457,7 @@ function viewAnalysis() {
   h += `<div class="card"><h2>현금 점검 <small><select id="pSel" style="width:auto;font-size:13px;padding:4px 8px">${[...opts].reverse().map(p => `<option value="${p.ym}" ${p === pc ? 'selected' : ''}>${mdOf(p.pay)} 결제${isConf(p) ? '' : ' (예측)'}</option>`).join('')}</select> · ${pc.pay >= today ? 'D-' + dday : '결제 완료'} · 사용분 ${dd(pc.start)} ~ ${dd(pc.end)}</small></h2>
     ${est != null ? `<div class="note" style="margin:0 0 8px">지금까지 ${won(bill0)} · 이 속도면 약 ${won(est)} (${el}/${ptotal}일 경과) <span class="tip" tabindex="0" role="button" aria-label="예상 계산 설명">ⓘ<span class="tipbox">참고용 예상이에요. 할부·아직 오지 않은 날짜의 결제·${won(BIG_SPEND)} 이상 큰 지출(${won(fix)})은 그대로 더하고, 나머지 일반 사용(${won(reg)})만 지난 ${el}일 속도로 ${ptotal}일치로 늘려 계산해요. 청구 예정액은 지금까지 실제 카드 사용액이에요.</span></span></div>` : ''}
     ${cashRows}
+    ${mvNote}
     ${has21 ? '<div class="note">결제일에 급여도 들어와요 (판정은 급여 전 잔액 기준)</div>' : mid21 ? '<div class="note">그 사이 21일 급여·자동이체로 실제 잔액은 달라질 수 있어요</div>' : ''}
     ${pastHtml}
     <div class="row2 snapRow" style="margin-top:12px"><div><label class="f">확인한 날짜</label><input id="bkDate" type="date" value="${today}"></div><div><label class="f">통장 잔액(원)</label><input id="bkBal" inputmode="text" placeholder="예: -1416257"></div></div>
@@ -928,11 +939,16 @@ const handlers = {
   },
   update: el => run(async () => {
     const row = readForm('m_'), i = state.tx.findIndex(x => x.id === el.dataset.id);
-    state.tx[i] = await backend.updateTx(el.dataset.id, row); await rememberSub(row); prep(); closeModal(); toast('수정됨'); render();
+    state.tx[i] = await backend.updateTx(el.dataset.id, row); await rememberSub(row);
+    const bsel = document.querySelector('#m_bill'), bv = row.pay === 'card' && bsel ? bsel.value : '', BM0 = state.settings.billMoves || {};
+    if ((BM0[el.dataset.id] || '') !== bv) { const billMoves = { ...BM0 }; if (bv) billMoves[el.dataset.id] = bv; else delete billMoves[el.dataset.id]; const merged = { ...state.settings, billMoves }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; }
+    prep(); closeModal(); toast('수정됨'); render();
   }),
   remove: el => run(async () => {
     if (!confirm('이 내역을 삭제할까요?')) return;
-    await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => x.id !== el.dataset.id); prep(); closeModal(); toast('삭제됨'); render();
+    await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => x.id !== el.dataset.id);
+    if ((state.settings.billMoves || {})[el.dataset.id]) { const billMoves = { ...state.settings.billMoves }; delete billMoves[el.dataset.id]; const merged = { ...state.settings, billMoves }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; }
+    prep(); closeModal(); toast('삭제됨'); render();
   }),
   dupOnly: () => { state.hDupOnly = !state.hDupOnly; state.hLimit = 200; renderHistoryBody(); },
   dupOpen: el => {
@@ -1387,6 +1403,17 @@ function buildCands() {
     else if (ms.length === 1) { used.add(ms[0].id); cd.push({ id: ms[0].id, tx_date: ms[0].tx_date, place: ms[0].place, amount: ms[0].amount, newAmount: ms[0].amount - cn.amount, cancelDate: cn.date, on: !off[ms[0].id] }); }
   }
   imp.cancelDel = cd;
+  // 해외 카드 결제: 같은 승인번호·날짜인데 금액만 달라진 새 내역(승인 시점 → 매입 시점 원화 금액)은 새 행으로 넣지 않고 기존 행의 금액을 고침
+  const au = [], aoff = imp.amtOff ??= {}, aused = new Set();
+  for (const c of cands) {
+    if (c._dup || c._needAmt || c.source !== 'card' || c.kind !== 'expense' || !(c.amount > 0) || /할부/.test(`${c.place}|${c.tag}`)) continue;
+    const m = /^cd\|.*\|ap(\d+)\|\d+$/.exec(c.import_key || ''); if (!m) continue;
+    const ex = state.tx.find(t => !aused.has(t.id) && (t.import_key || '').startsWith('cd|') && (t.import_key || '').includes(`|ap${m[1]}|`) && t.tx_date === c.tx_date && t.pay === c.pay && t.amount !== c.amount);
+    if (!ex) continue;
+    aused.add(ex.id); c._dup = true; c._on = false;
+    au.push({ id: ex.id, tx_date: c.tx_date, place: c.place, from: ex.amount, to: c.amount, import_key: c.import_key, on: !aoff[ex.id] });
+  }
+  imp.amtUpd = au;
 }
 
 function renderImport() {
@@ -1399,7 +1426,7 @@ function renderImport() {
   const incOpts = sel => INCOME_CATS.map(x => `<option ${x === sel ? 'selected' : ''}>${x}</option>`).join('');
   const impCats = allCats();
   const subLists = impCats.map((cat, ci) => { const subs = [...new Set([...subsOf(cat), ...Object.keys(state.rules).filter(k => k.startsWith(cat + '>')).map(k => k.slice(cat.length + 1))])].filter(Boolean); return `<datalist id="subs-${ci}">${subs.map(s => `<option value="${esc(s)}">`).join('')}</datalist>`; }).join('');
-  const cdel = imp.cancelDel || [], nCan = cdel.filter(x => x.on).length;
+  const cdel = imp.cancelDel || [], nCan = cdel.filter(x => x.on).length, aupd = imp.amtUpd || [], nAmt = aupd.filter(x => x.on).length;
   const needAmt = fresh.filter(x => x._needAmt).length, ons = imp.files.filter(f => f.type === 'onnuripay' || f.type === 'onnuricharge');
   const rowOf = x => { const i = c.indexOf(x); return `<tr><td><input type="checkbox" data-imp="chk" data-i="${i}" ${x._on ? 'checked' : ''} ${x._needAmt ? 'disabled' : ''} style="width:auto"></td>
     <td style="white-space:nowrap">${x.tx_date.slice(2).replace(/-/g, '.')}</td><td style="text-align:left">${x._unc0 && x.cls ? '<span style="color:var(--ok)">✓ </span>' : ''}${esc(x.place)}${x._cardPay ? ' <span class="tag na">카드대금</span>' : ''}${x._topup ? ' <span class="tag na">충전</span>' : ''}${x.cls === '수입>캐시백' ? ' <span class="tag na">캐시백 적립</span>' : x.cls === '이체>캐시백사용' ? ' <span class="tag na">캐시백 사용</span>' : ''}<div class="note" style="margin:0">${['card', 'prepaid', 'onnuri'].includes(x.pay) ? payLabel(x.pay) : (x.source === 'card' ? '체크카드' : '계좌')}${x.tag ? ' · ' + esc(x.tag) : ''}</div></td>
@@ -1421,12 +1448,13 @@ function renderImport() {
       ${banks.length ? `<div><label class="f">은행의 카드대금 출금</label><select data-imp="cardpay"><option value="0" ${imp.incCardPay ? '' : 'selected'}>제외 (카드 내역과 중복)</option><option value="1" ${imp.incCardPay ? 'selected' : ''}>포함</option></select></div>` : ''}</div>
       ${needAmt ? `<div class="note"><b>해외 결제 ${needAmt}건은 원화 청구 금액을 입력해야 가져올 수 있어요 (카드 명세서 참고).</b></div>` : ''}
       ${cdel.length ? `<div class="banner warn" style="margin-top:8px"><b>취소된 결제 ${cdel.length}건</b> — 저장하면 기존 내역에서 ${cdel.some(x => x.newAmount) ? '지우거나 금액을 고쳐요' : '지워요'} (체크를 풀면 그대로 둠)${cdel.map((x, i) => `<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:4px"><input type="checkbox" data-imp="cdel" data-i="${i}" ${x.on ? 'checked' : ''} style="width:auto"><span>${x.tx_date.slice(5).replace('-', '.')} ${esc(x.place)} ${won(x.amount)}(${x.cancelDate.slice(5).replace('-', '.')} 취소${x.newAmount ? ` · 금액 수정 → ${won(x.newAmount)}` : ''})</span></label>`).join('')}</div>` : ''}
+      ${aupd.length ? `<div class="banner warn" style="margin-top:8px"><b>금액이 바뀐 결제 ${aupd.length}건</b> — 같은 승인번호의 기존 내역 금액을 새 금액으로 바꿔요 (체크를 풀면 그대로 둠)${aupd.map((x, i) => `<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:4px"><input type="checkbox" data-imp="aupd" data-i="${i}" ${x.on ? 'checked' : ''} style="width:auto"><span>${x.tx_date.slice(5).replace('-', '.')} ${esc(x.place)} ${Math.round(x.from).toLocaleString('ko-KR')} → ${Math.round(x.to).toLocaleString('ko-KR')}원</span></label>`).join('')}</div>` : ''}
       ${newRules.length ? `<div class="note">추가될 규칙: ${newRules.map(r => `${esc(r.key)} → ${esc(r.nature)}`).join(', ')}</div>` : ''}
       <div class="note">체크를 풀면 가져오지 않습니다. 분류는 파일에 적힌 값을 쓰고, 비어 있으면 같은 사용처를 전에 분류한 대로 채웠어요. 처음 보는 곳은 '미분류'예요.${nUnc ? ` <b>미분류 ${nUnc}건</b>` : ''}</div>
       <div style="overflow-x:auto;margin-top:8px"><table><tr><th></th><th>날짜</th><th style="text-align:left">사용처</th><th>금액</th><th>분류</th></tr>${rows || '<tr><td colspan="5" class="note">새로 가져올 내역이 없습니다.</td></tr>'}</table></div>
       <div class="note" style="margin-top:8px">선택 ${on.length}건 · 지출 ${won(sumOut)} · 수입 ${won(sumIn)}</div>
       ` : ''}
-    ${(imp.files.length || imp.asset) ? `<button class="btn" data-act="impGo" ${(on.length || imp.asset || nPayRec || lastBal || nCan) ? '' : 'disabled style="opacity:.5"'}>${imp.asset ? (on.length ? `자산 저장 + ${on.length}건 가져오기` : '자산 데이터 저장') : (!on.length && (nPayRec || lastBal) ? '카드 결제·통장 잔액 기록 저장' : !on.length && nCan ? '취소 반영' : `${on.length}건 가져오기`)}</button>` : ''}
+    ${(imp.files.length || imp.asset) ? `<button class="btn" data-act="impGo" ${(on.length || imp.asset || nPayRec || lastBal || nCan || nAmt) ? '' : 'disabled style="opacity:.5"'}>${imp.asset ? (on.length ? `자산 저장 + ${on.length}건 가져오기` : '자산 데이터 저장') : (!on.length && (nPayRec || lastBal) ? '카드 결제·통장 잔액 기록 저장' : !on.length && (nCan || nAmt) ? (nCan && nAmt ? '취소·금액 반영' : nCan ? '취소 반영' : '금액 수정') : `${on.length}건 가져오기`)}</button>` : ''}
     <button class="btn sec" data-act="closeModal">닫기</button>`;
   $('#impFile').onchange = e => e.target.files.length && loadImportFiles([...e.target.files]);
 }
@@ -1477,12 +1505,18 @@ handlers.impGo = () => run(async () => {
   const rows = state.imp.cands.filter(x => x._on && x.amount > 0).map(({ _dup, _on, _cardPay, _needAmt, _topup, _kdup, _unc0, _onnuriFace, ...r }) => ({ ...r, cls: r.kind === 'expense' ? withSub(r.cls) : r.cls }));
   const bankFiles = state.imp.files.filter(f => f.type === 'bank'), recs = payRecordsFromBank(bankFiles), nRec = Object.keys(recs).length, dBals = bankDailyBals(bankFiles);
   const cdo = (state.imp.cancelDel || []).filter(x => x.on);
-  if (!rows.length && !state.imp.asset && !nRec && !dBals.length && !cdo.length) return;
+  const auo = (state.imp.amtUpd || []).filter(x => x.on);
+  if (!rows.length && !state.imp.asset && !nRec && !dBals.length && !cdo.length && !auo.length) return;
   const parts = [];
   if (cdo.length) {   // 취소된 결제: 기존 내역 삭제 (부분취소는 금액 수정)
     for (const x of cdo) { if (x.newAmount) await backend.updateTx(x.id, { amount: x.newAmount }); else await backend.deleteTx(x.id); }
     const all = await backend.loadAll(); state.tx = all.tx; state.asset = all.asset || state.asset; state.assetErr = all.assetErr || ''; prep();
     parts.push(`취소 반영 ${cdo.length}건`);
+  }
+  if (auo.length) {   // 금액이 바뀐 해외 결제: 같은 승인번호의 기존 내역 금액·키 갱신
+    for (const x of auo) await backend.updateTx(x.id, { amount: x.to, import_key: x.import_key });
+    const all = await backend.loadAll(); state.tx = all.tx; state.asset = all.asset || state.asset; state.assetErr = all.assetErr || ''; prep();
+    parts.push(`금액 수정 ${auo.length}건`);
   }
   if (nRec || dBals.length) {   // 확정 기록 + 은행 잔액(날짜별 마지막 거래 후 잔액)을 설정에 저장
     const nd = new Set(dBals.map(b => b.date)), bankAuto = [...(state.settings.bankAuto || []).filter(b => !nd.has(b.date)), ...dBals].sort((a, b) => a.date < b.date ? -1 : 1).slice(-400);
@@ -1519,6 +1553,7 @@ document.addEventListener('change', e => {
     ed(x).cls = x.cls; delete ed(x).prop; impPropagate(x); renderImportKeepScroll();
   }
   else if (k === 'cdel') { const x = state.imp.cancelDel[i]; if (x) { x.on = el.checked; (state.imp.cancelOff ??= {})[x.id] = !el.checked; renderImportKeepScroll(); } }
+  else if (k === 'aupd') { const x = state.imp.amtUpd[i]; if (x) { x.on = el.checked; (state.imp.amtOff ??= {})[x.id] = !el.checked; renderImportKeepScroll(); } }
   else if (k === 'mode') { state.imp.mode = el.value; buildCands(); renderImport(); }
   else if (k === 'amt') { const v = parseInt(el.value.replace(/\D/g, ''), 10) || 0; if (v > 0) { c[i].amount = v; c[i]._needAmt = false; c[i]._on = true; ed(c[i]).amount = v; ed(c[i]).on = true; renderImportKeepScroll(); } }
   else if (k === 'fpay') { state.imp.files[+el.dataset.f].payAs = el.value; buildCands(); renderImport(); }
