@@ -869,7 +869,7 @@ function viewAsset() {
   const PRs = state.settings.payRecords || {}, donePays = payments(todayISO()).filter(p => p.pay < todayISO() && PRs[p.ym] && PRs[p.ym].bal != null);
   let streak = 0; for (let i = donePays.length - 1; i >= 0; i--) { if (PRs[donePays[i].ym].bal >= 0) streak++; else break; }
   const lastPR = donePays.length ? PRs[donePays[donePays.length - 1].ym] : null;
-  const CASH_GOAL = 7050000, cashPct = Math.min(1, (L.cash || 0) / CASH_GOAL);
+  const CASH_GOAL = 8610000, cashPct = Math.min(1, (L.cash || 0) / CASH_GOAL);
   h += `<div class="card"><h2>위험자산 사다리 <small>현재 ${curStep}단계 · 엑셀 판정 도달 가능 ${reach ?? '-'}단계</small></h2><div class="steps">${[6, 7, 8, 9, 10].map((r, i) => `
     <div class="step ${i === curStep ? 'cur' : ''}"><div class="n">${aS('사다리', 'A' + r)}단계 ${i === curStep ? '◀ 현재' : ''}</div>
     <div class="p">위험 ${aPct(aNum(aS('사다리', 'C' + r)), 0)} · 코어 ${aPct(aNum(aS('사다리', 'D' + r)), 0)}</div>
@@ -905,7 +905,7 @@ function viewAsset() {
   h += `<div class="card"><h2>목표 관리 <small>월 필요 적립액 vs 실제 저축</small></h2>
     <table><tr><th>목표</th><th>목표 금액(오늘 돈)</th><th>시점</th><th>준비금</th><th>필요 월적립</th></tr>${goalRows}</table>
     <div style="margin-top:12px;font-size:14px">필요 합계 <b>${won(g16)}</b> · 실제 저축 <b>${won(g17)}</b> · 부족 <b class="${g18 > 0 ? 'neg' : 'pos'}">${won(g18)}</b></div>
-    <div class="note">${esc(aS('목표계산', 'B19') || '')} (현금 완충 705만원 달성 전까지는 참고용)</div></div>`;
+    <div class="note">${esc(aS('목표계산', 'B19') || '')} (현금 완충 861만원 달성 전까지는 참고용)</div></div>`;
 
   view().innerHTML = h;
 }
