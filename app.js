@@ -21,10 +21,12 @@ const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.a
 const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('스크립트를 불러오지 못했습니다: ' + src)); document.head.appendChild(s); });
 const statusCls = t => /⚠|초과|부족|위험/.test(t || '') ? 'warn' : /정상|양호/.test(t || '') ? 'ok' : 'na';
 const tag = (t, c) => t ? `<span class="tag ${c || statusCls(t)}">${esc(t)}</span>` : '';
+// 생활비·카드 3단계: [글자, 막대 색, 태그 색] — 양호 기준 이하 초록, 한도 이하 파랑, 한도 초과 빨강
+const tierOf = (v, good, lim) => v > lim ? ['초과', 'over', 'bad'] : v > good ? ['적정', '', 'fine'] : ['양호', 'good', 'ok'];
 
 const BIG_SPEND = 200000;   // 이 금액 이상 결제는 '이 속도면' 예상에서 늘리지 않음
 const DELIVERY_PAT =/우아한형제들|배달의민족|배민|땡겨요|요기요|쿠팡이츠|위대한상상/;   // 배달 앱 사용처 → 가져올 때 '식비>배달'로 자동 분류
-const DEFAULT_SETTINGS = { monthLimit: 2350000, cardLimit: 1910000, payDays: [{ from: '2026-07', day: 21 }, { from: '2027-01', day: 13 }], overdraftLimit: 2500000 };
+const DEFAULT_SETTINGS = { monthLimit: 2350000, cardLimit: 1910000, monthGood: 1960000, cardGood: 1460000, payDays: [{ from: '2026-07', day: 21 }, { from: '2027-01', day: 13 }], overdraftLimit: 2500000 };
 const DEFAULT_RULES = { '식비': '변동', '교통/차량': '변동', '주거/통신': '고정', '생활용품': '변동', '건강/문화': '변동',
   '경조사': '비정기', '교육/육아': '변동', '세금/이자': '비정기', '카드대금': '제외', '저축/보험': '제외', '이체': '제외',
   '미분류': '변동', '용돈/기타': '변동', '의복/미용': '변동' };
@@ -467,8 +469,8 @@ function viewAnalysis() {
   const mrows = keys.map(k => ({ k, ...B[k], inc: incBy[k] || 0, label: k.slice(2) }));
   const sth = 'position:sticky;top:0;background:var(--card)';
   h += `<div class="card"><h2>월별 수입지출 <small>카드대금·저축·이체 제외 · 누르면 아래 월 상세가 바뀝니다</small></h2>${barChart(mrows, S.monthLimit, state.aMonth)}
-    <div style="height:10px"></div><div id="mTableWrap" style="max-height:320px;overflow-y:auto"><table><tr><th style="${sth}">월</th><th style="${sth}">지출 계</th><th style="${sth}">수입</th><th style="${sth}">판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 월 생활비 한도(${won(S.monthLimit)}) 이하면 정상, 넘으면 ⚠ 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th style="${sth}">배달</th><th style="${sth}">배달 금액</th><th style="${sth}">술·유흥</th></tr>
-    ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${won(incBy[m.k] || 0)}</td><td>${tag(m.total > S.monthLimit ? '⚠ 초과' : '정상')}</td><td>${m.deliv}건</td><td>${won(m.delivAmt)}</td><td>${won(m.booze)}</td></tr>`; }).join('')}</table></div>
+    <div style="height:10px"></div><div id="mTableWrap" style="max-height:320px;overflow-y:auto"><table><tr><th style="${sth}">월</th><th style="${sth}">지출 계</th><th style="${sth}">수입</th><th style="${sth}">판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 양호 기준(${won(S.monthGood)}) 이하면 양호, 월 생활비 한도(${won(S.monthLimit)}) 이하면 적정, 넘으면 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th style="${sth}">배달</th><th style="${sth}">배달 금액</th><th style="${sth}">술·유흥</th></tr>
+    ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${won(incBy[m.k] || 0)}</td><td>${(t => tag(t[0], t[2]))(tierOf(m.total, S.monthGood, S.monthLimit))}</td><td>${m.deliv}건</td><td>${won(m.delivAmt)}</td><td>${won(m.booze)}</td></tr>`; }).join('')}</table></div>
     <div class="note">진행 중이거나 일부 기간만 있는 달은 한도 판정이 의미 없습니다.</div></div>`;
 
   // --- 대분류별 월별 지출 ---
@@ -518,6 +520,7 @@ function viewAnalysis() {
   const cur = B[state.aMonth], cats = Object.entries(cur.cats).sort((a, b) => b[1] - a[1]);
   const irreg = cur.items.filter(t => t._n === '비정기').sort((a, b) => a.tx_date < b.tx_date ? 1 : -1), top = [...cur.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
   const im = incM[state.aMonth], cardUse = cur.items.filter(t => t.pay === 'card').reduce((s, t) => s + t.amount, 0);
+  const cT = tierOf(cardUse, S.cardGood, S.cardLimit), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
   let incSec = '<div class="note">이번 달 수입 기록이 없습니다.</div>';
   if (im) {
     const itypes = Object.entries(im.types).sort((a, b) => b[1] - a[1]), itop = [...im.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
@@ -529,8 +532,8 @@ function viewAnalysis() {
     <div class="secT">수입</div>
     ${incSec}
     <div class="secT">지출</div>
-    ${meter('카드 사용액 / 카드 한도', cardUse, S.cardLimit, `<b>${won(cardUse)}</b> / ${won(S.cardLimit)} ${tag(cardUse > S.cardLimit ? '⚠ 한도 초과' : '정상')}`)}
-    ${meter('월 생활비 한도', cur.total, S.monthLimit, `<b>${won(cur.total)}</b> / ${won(S.monthLimit)}${cur.total > S.monthLimit ? ' · ' + won(cur.total - S.monthLimit) + ' 초과' : ''}`)}
+    ${meter(`카드 사용액 · 양호 ${won(S.cardGood)} 이하`, cardUse, S.cardLimit, `<b>${won(cardUse)}</b> / ${won(S.cardLimit)} ${tag(cT[0], cT[2])}`, cT[1])}
+    ${meter(`월 생활비 · 양호 ${won(S.monthGood)} 이하`, cur.total, S.monthLimit, `<b>${won(cur.total)}</b> / ${won(S.monthLimit)} ${tag(mT[0], mT[2])}${cur.total > S.monthLimit ? ' · ' + won(cur.total - S.monthLimit) + ' 초과' : ''}`, mT[1])}
     ${(() => {   // 대분류별: 같은 폭·같은 눈금(가장 큰 대분류 기준). ▸ 버튼으로 소분류 펼치기(기본은 닫힘). 한도는 값 아래 작은 줄
       const limOf = k => (CL.find(e => e.unit === 'm' && e.key === k) || {}).amount || 0, open = state.mdOpen ??= {};
       const mx = Math.max(cats.length ? cats[0][1] : 1, ...CL.filter(e => e.unit === 'm' && cats.some(([c]) => e.key === c || e.key.startsWith(c + '>'))).map(e => e.amount));   // 눈금: 가장 큰 대분류와 한도 중 큰 값 (한도선이 막대 안에 들어오게)
@@ -665,6 +668,7 @@ function viewSettings() {
   const cLims = catLimitsOf(), clKeys = [...new Set(state.tx.filter(t => t.kind === 'expense' && t.cls && !t.cls.startsWith('이체')).flatMap(t => { const c = catOf(t), s = subOf(t); return s ? [c, c + '>' + s] : [c]; }))].sort((a, b) => a.localeCompare(b, 'ko'));
   view().innerHTML = `<div class="card"><h2>한도·카드 설정</h2><div class="row2">
       <div><label class="f">월 생활비 한도(원)</label><input id="sMonth" inputmode="numeric" value="${S.monthLimit}"></div><div><label class="f">카드 사용 한도(원)</label><input id="sCard" inputmode="numeric" value="${S.cardLimit}"></div>
+      <div><label class="f">월 생활비 양호 기준(원)</label><input id="sMonthGood" inputmode="numeric" value="${S.monthGood}"></div><div><label class="f">카드 양호 기준(원)</label><input id="sCardGood" inputmode="numeric" value="${S.cardGood}"></div>
       <div><label class="f">마이너스 인출 한도(원)</label><input id="sOd" inputmode="numeric" value="${S.overdraftLimit}"></div></div>
     <button class="btn" data-act="saveSettings">설정 저장</button></div>
 
@@ -774,7 +778,7 @@ function assetSpendCard() {
   const cur = todayISO().slice(0, 7), B = aMonthStats(), c = B[cur] || { total: 0, n: 0 }, S = state.settings, today = todayISO();
   const last = state.tx.filter(t => t.tx_date <= today).reduce((m, t) => t.tx_date > m ? t.tx_date : m, '0000-00-00');
   return `<div class="card"><h2>이번 달 지출 <small>가계부 · 마지막 기록 ${last === '0000-00-00' ? '없음' : last.replace(/-/g, '.')}</small></h2>
-    ${meter(`${cur.replace('-', '.')} 지출 (카드대금·저축 제외)`, c.total, S.monthLimit, `<b>${won(c.total)}</b> / ${won(S.monthLimit)} · ${c.n}건`)}</div>`;
+    ${(t => meter(`${cur.replace('-', '.')} 지출 (카드대금·저축 제외) · 양호 ${won(S.monthGood)} 이하`, c.total, S.monthLimit, `<b>${won(c.total)}</b> / ${won(S.monthLimit)} ${tag(t[0], t[2])} · ${c.n}건`, t[1]))(tierOf(c.total, S.monthGood, S.monthLimit))}</div>`;
 }
 // 사다리 3단계 조건 중 '지출 6개월 실측 목표 이내'를 가계부 기록으로 계산
 function assetLadderCond() {
@@ -974,8 +978,9 @@ const handlers = {
   hMore: () => { state.hLimit = (state.hLimit || 200) + 200; renderHistoryBody(); },
   saveSettings: () => run(async () => {
     const n = id => parseInt($(id).value.replace(/\D/g, ''), 10);
-    const s = { monthLimit: n('#sMonth'), cardLimit: n('#sCard'), overdraftLimit: n('#sOd') };
+    const s = { monthLimit: n('#sMonth'), cardLimit: n('#sCard'), monthGood: n('#sMonthGood'), cardGood: n('#sCardGood'), overdraftLimit: n('#sOd') };
     if (Object.values(s).some(v => !v && v !== 0)) throw new Error('숫자를 확인하세요'); if (s.overdraftLimit < 0) throw new Error('마이너스 인출 한도는 0 이상이어야 해요');
+    if (s.monthGood > s.monthLimit || s.cardGood > s.cardLimit) throw new Error('양호 기준은 한도보다 작거나 같아야 해요');
     const merged = { ...state.settings, ...s };
     await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('설정 저장됨');
   }),
