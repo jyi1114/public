@@ -248,7 +248,7 @@ function viewInput() {
     <div class="sum"><div>지출<b>${won(exp)}</b></div><div>수입<b class="pos">${won(inc)}</b></div><div>한도 대비<b>${pct(exp / state.settings.monthLimit)}</b></div></div></div>
     <div class="card"><h2>새 내역</h2>${formHtml('f_')}<button class="btn" data-act="save">저장</button></div>
     <div class="card"><h2>엑셀 올리기</h2><div class="note" style="margin:0 0 10px">카드 이용내역, 은행 거래내역, 지출점검시트(원본데이터)를 올리면 자동으로 입력됩니다.</div><button class="btn sec" data-act="openImport" style="margin:0">엑셀 파일 선택</button></div>
-    <div class="card"><h2>최근 입력 <small>눌러서 수정</small></h2>${recent.length ? recent.map(t => rowHtml(t)).join('') : '<div class="note">아직 입력한 내역이 없습니다.</div>'}</div>`;
+    <div class="card"><h2>최근 입력 <small>눌러서 수정</small></h2>${recent.length ? `<div class="s5">${recent.map(t => rowHtml(t)).join('')}</div>` : '<div class="note">아직 입력한 내역이 없습니다.</div>'}</div>`;
   wireForm('f_');
 }
 
@@ -384,15 +384,14 @@ function viewAnalysis() {
   if (!spend.length && !state.tx.some(t => t.kind === 'income')) { view().innerHTML = '<div class="card"><div class="note">분석할 지출 내역이 아직 없습니다. 입력하거나 설정에서 기존 내역을 가져오세요.</div></div>'; return; }
   const B = {};
   spend.forEach(t => {
-    const m = B[t._m] ??= { 고정: 0, 변동: 0, 비정기: 0, total: 0, n: 0, cats: {}, items: [], first: t.tx_date, last: t.tx_date, deliv: 0, delivAmt: 0, booze: 0 };
+    const m = B[t._m] ??= { 고정: 0, 변동: 0, 비정기: 0, total: 0, n: 0, cats: {}, items: [], first: t.tx_date, last: t.tx_date };
     m[t._n] += t.amount; m.total += t.amount; m.n++; m.first = t.tx_date < m.first ? t.tx_date : m.first; m.last = t.tx_date > m.last ? t.tx_date : m.last;
     const c = catOf(t); m.cats[c] = (m.cats[c] || 0) + t.amount; m.items.push(t);
-    if (/배달/.test(t.cls)) { m.deliv++; m.delivAmt += t.amount; } if (/술\/유흥/.test(t.cls)) m.booze += t.amount;
   });
   const incBy = {}, incM = {};
   state.tx.filter(t => t.kind === 'income').forEach(t => {
     incBy[t._m] = (incBy[t._m] || 0) + t.amount;
-    B[t._m] ??= { 고정: 0, 변동: 0, 비정기: 0, total: 0, n: 0, cats: {}, items: [], first: t.tx_date, last: t.tx_date, deliv: 0, delivAmt: 0, booze: 0 };   // 수입만 있는 달도 표시
+    B[t._m] ??= { 고정: 0, 변동: 0, 비정기: 0, total: 0, n: 0, cats: {}, items: [], first: t.tx_date, last: t.tx_date };   // 수입만 있는 달도 표시
     const im = incM[t._m] ??= { total: 0, n: 0, types: {}, items: [] }, ty = subOf(t) || '기타';
     im.total += t.amount; im.n++; im.types[ty] = (im.types[ty] || 0) + t.amount; im.items.push(t);
   });
@@ -418,19 +417,27 @@ function viewAnalysis() {
     if (bs) bal = { date: bs.date, v: Number(bs.balance), src: `통장 잔액 기록 ${dd(bs.date)}`, manual: true };
     else if (ba) bal = { date: ba.date, v: Number(ba.balance), src: `은행 거래내역 ${dd(ba.date)}` };
     if (!bs && state.asset) { const M = aMonths(), L = M[M.length - 1]; if (L && L.date != null) { const ad = aToDate(L.date).toISOString().slice(0, 10); if (inWin(ad) && (!bal || ad > bal.date)) bal = { date: ad, v: (L.debt < 0 ? L.debt : (L.cash || 0)), src: `자산 시트 ${dd(ad)} 기준` }; } }
-    return { bill0, inProg, ptotal, el, est, fix, reg, bill: bill0, bal, hasAuto: !!ba, mvIn, mvOut };   // 청구 예정액 = 지금까지 카드 사용액 (이 속도면 예상은 참고 문구로만)
+    const cf = cfOf(), flow = { days: [], inc: 0, fix: 0, sav: 0, lump: 0, lumpOut: 0 };   // 시점 방식: 잔액 기록일 ~ 결제일 사이(양쪽 제외)의 급여일·목돈만 반영
+    if (bal) {
+      const savOf = ym => ([...(cf.savings || [])].filter(e => e.from <= ym).sort((a, b) => a.from < b.from ? -1 : 1).pop() || {}).amount || 0;
+      for (let ym = bal.date.slice(0, 7); ym <= p.pay.slice(0, 7); ym = addM(ym, 1)) { const d = ymDay(ym, cf.payday || 21); if (bal.date < d && d < p.pay) { flow.days.push(d); flow.inc += cf.income || 0; flow.fix += cf.fixedCash || 0; flow.sav += savOf(ym); } }
+      (cf.lumps || []).forEach(l => { const v = Number(l.amount) || 0; if (bal.date < l.date && l.date < p.pay) { if (v > 0) flow.lump += v; else flow.lumpOut -= v; } });
+    }
+    const aft = bal ? bal.v + flow.inc + flow.lump - bill0 - flow.fix - flow.sav - flow.lumpOut : null;   // 인출 후 통장 잔액(예상)
+    return { bill0, inProg, ptotal, el, est, fix, reg, bill: bill0, bal, hasAuto: !!ba, mvIn, mvOut, flow, aft };   // 청구 예정액 = 지금까지 카드 사용액 (이 속도면 예상은 참고 문구로만)
   };
-  const { bill0, inProg, ptotal, el, est, fix, reg, bill, bal, hasAuto, mvIn, mvOut } = cashCalc(pc), lbl = inProg ? ' (현재까지)' : '';
+  const { bill0, inProg, ptotal, el, est, fix, reg, bill, bal, hasAuto, mvIn, mvOut, flow, aft } = cashCalc(pc), lbl = inProg ? ' (현재까지)' : '';
   const mvSum = a => a.reduce((s, t) => s + t.amount, 0), mvParts = [mvIn.length ? `다른 결제에서 옮겨 온 ${mvIn.length}건 ${won(mvSum(mvIn))}` : '', mvOut.length ? `다른 결제로 옮긴 ${mvOut.length}건 ${won(mvSum(mvOut))}` : ''].filter(Boolean), mvNote = mvParts.length ? `<div class="note">${mvParts.join(' · ')}</div>` : '';
-  const has21 = upc && pc.pay.slice(8, 10) === '21', [ty, tm] = today.split('-').map(Number);
-  const mid21 = upc && !has21 && [0, 1, 2].some(k => { const d = isoOf(Date.UTC(ty, tm - 1 + k, 21) / 86400000); return today < d && d < pc.pay; });
+  const has21 = upc && pc.pay.slice(8, 10) === '21', fd = flow.days.map(mdOf).join(', ');
   let cashRows = `<table><tr><td>청구 예정액${lbl}</td><td><b>${won(bill)}</b></td></tr></table><div class="note">이 결제 기간의 통장 잔액을 기록하면 판정이 나와요.</div>`;
   if (bal) {
-    const avail = bal.v + od, after = bal.v - bill, ago = Math.round(dnum(today) - dnum(bal.date)), pre = past ? '당시 ' : '';
+    const avail = bal.v + od, after = aft, ago = Math.round(dnum(today) - dnum(bal.date)), pre = past ? '당시 ' : '';
     const verdict = after >= 0 ? tag(pre + '적절' + lbl, 'ok') : after >= -od ? tag(pre + '위험' + lbl, 'warn') : tag(pre + '파산' + lbl, 'bad');
-    const mLim = avail > 0 ? avail : (bill > 0 ? bill / 2 : 0);   // 인출 가능액이 0 이하이면 막대를 '초과'로 가득 채움
-    cashRows = `${meter('청구 예정액 / 인출 가능액', bill, mLim, `<b>${won(bill)}</b> / ${won(avail)} ${verdict}`, after >= 0 ? '' : after >= -od ? 'mid' : 'over')}
+    const used = bill + flow.fix + flow.sav + flow.lumpOut, limit = avail + flow.inc + flow.lump, mLim = limit > 0 ? limit : (used > 0 ? used / 2 : 0);   // 인출 가능액이 0 이하이면 막대를 '초과'로 가득 채움
+    const fr = (sg, nm, v, nt) => v ? `<tr><td>${sg} ${nm}${nt ? ` <span class="note">${nt}</span>` : ''}</td><td><b>${won(v)}</b></td></tr>` : '';
+    cashRows = `${meter(fd || flow.lump || flow.lumpOut ? '청구·나갈 돈 / 인출 가능액 + 들어올 돈' : '청구 예정액 / 인출 가능액', used, mLim, `<b>${won(used)}</b> / ${won(limit)} ${verdict}`, after >= 0 ? '' : after >= -od ? 'mid' : 'over')}
       <table><tr><td>청구 예정액${lbl}</td><td><b>${won(bill)}</b></td></tr>
+      ${fr('−', '필수 현금', flow.fix, fd)}${fr('−', '저축', flow.sav, fd)}${fr('+', '월급', flow.inc, fd)}${fr('+', '목돈', flow.lump)}${fr('−', '큰 지출(목돈)', flow.lumpOut)}
       <tr><td>통장 잔액 <span class="note">${bal.src}</span></td><td><b>${won(bal.v)}</b></td></tr>
       <tr><td>통장 인출 가능액 <span class="note">잔액 + 마이너스 한도 ${won(od)}</span></td><td><b>${won(avail)}</b></td></tr>
       <tr><td>인출 후 통장 잔액(예상)</td><td><b class="${after < 0 ? 'neg' : ''}">${won(after)}</b></td></tr>
@@ -450,28 +457,27 @@ function viewAnalysis() {
       <tr><td>인출 후 통장 잔액 (확정) <span class="note">${r.balDate ? dd(r.balDate) : ''} 은행 기록</span></td><td><b class="${r.bal < 0 ? 'neg' : ''}">${won(r.bal)}</b></td></tr>
       <tr><td>판정</td><td>${verdict}</td></tr></table>`;
   }
-  const pastHtml = `<div class="note" style="margin:14px 0 6px">결제 기록</div><table><tr><th style="text-align:left">월</th><th>청구액</th><th>통장잔액</th><th>판정</th></tr>${[...opts].reverse().map(p => {
+  const pastHtml = `<div class="note" style="margin:14px 0 6px">결제 기록</div><div class="s5"><table><tr><th style="text-align:left">월</th><th>청구액</th><th>통장잔액</th><th>판정</th></tr>${[...opts].reverse().map(p => {
     const sel = p === pc, conf = isConf(p), r = PR[p.ym];
     const head = `<tr data-pr="${p.ym}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="text-align:left;${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${mdOf(p.pay)} 결제${conf ? '' : ' (예측)'}</td>`;
     if (conf) return head + `<td>${won(r.bill)}</td><td>${won(r.bal)} <span class="note">${r.balDate ? dd(r.balDate).slice(5) : ''}</span></td><td>${vTag(r.bal)}</td></tr>`;
-    const c = cashCalc(p), aft = c.bal ? c.bal.v - c.bill : null;   // 확정 전: 카드 사용액과 기록한 통장 잔액으로 계산한 인출 후 예상 잔액
+    const c = cashCalc(p), aft = c.aft;   // 확정 전: 카드 사용액·기록한 통장 잔액·그 사이 급여일 흐름으로 계산한 인출 후 예상 잔액
     return head + `<td>${won(c.bill)}</td>` + (aft != null ? `<td>${won(aft)} <span class="note">예상</span></td><td>${vTag(aft)}</td></tr>` : `<td>-</td><td><span class="note">잔액 기록 필요</span></td></tr>`);
-  }).join('')}</table><div class="note">(예측) 줄은 카드 사용액과 기록한 통장 잔액으로 계산한 인출 후 예상 잔액이에요. 결제일+2일까지 들어간 은행 거래내역을 올리면 확정 기록(하나카드·KB카드출금 합계, 결제일+2일 마지막 거래 후 잔액)으로 바뀌고 (예측)이 떨어져요.</div>`;
+  }).join('')}</table></div><div class="note">(예측) 줄은 카드 사용액과 기록한 통장 잔액으로 계산한 인출 후 예상 잔액이에요. 결제일+2일까지 들어간 은행 거래내역을 올리면 확정 기록(하나카드·KB카드출금 합계, 결제일+2일 마지막 거래 후 잔액)으로 바뀌고 (예측)이 떨어져요.</div>`;
   h += `<div class="card"><h2>현금 점검 <small><select id="pSel" style="width:auto;font-size:13px;padding:4px 8px">${[...opts].reverse().map(p => `<option value="${p.ym}" ${p === pc ? 'selected' : ''}>${mdOf(p.pay)} 결제${isConf(p) ? '' : ' (예측)'}</option>`).join('')}</select> · ${pc.pay >= today ? 'D-' + dday : '결제 완료'} · 사용분 ${dd(pc.start)} ~ ${dd(pc.end)}</small></h2>
     ${est != null ? `<div class="note" style="margin:0 0 8px">지금까지 ${won(bill0)} · 이 속도면 약 ${won(est)} (${el}/${ptotal}일 경과) <span class="tip" tabindex="0" role="button" aria-label="예상 계산 설명">ⓘ<span class="tipbox">참고용 예상이에요. 할부·아직 오지 않은 날짜의 결제·${won(BIG_SPEND)} 이상 큰 지출(${won(fix)})은 그대로 더하고, 나머지 일반 사용(${won(reg)})만 지난 ${el}일 속도로 ${ptotal}일치로 늘려 계산해요. 청구 예정액은 지금까지 실제 카드 사용액이에요.</span></span></div>` : ''}
     ${cashRows}
     ${mvNote}
-    ${has21 ? '<div class="note">결제일에 급여도 들어와요 (판정은 급여 전 잔액 기준)</div>' : mid21 ? '<div class="note">그 사이 21일 급여·자동이체로 실제 잔액은 달라질 수 있어요</div>' : ''}
+    ${has21 ? '<div class="note">결제일에 급여도 들어와요 (판정은 급여 전 잔액 기준)</div>' : ''}${flow.days.length ? `<div class="note">잔액 기록일과 결제일 사이 ${fd} 급여일의 월급·필수 현금·저축(설정 탭 값)을 반영했어요</div>` : ''}
     ${pastHtml}
     <div class="row2 snapRow" style="margin-top:12px"><div><label class="f">확인한 날짜</label><input id="bkDate" type="date" value="${today}"></div><div><label class="f">통장 잔액(원)</label><input id="bkBal" inputmode="text" placeholder="예: -1416257"></div></div>
     <div class="row2" style="margin-top:8px"><button class="btn sec" data-act="saveBankSnap" style="margin:0">잔액 기록</button>${bal && bal.manual ? `<button class="btn sec" data-act="useBankAuto" data-from="${prev ? prev.pay : ''}" data-to="${pc.pay}" style="margin:0" ${hasAuto || state.asset ? '' : 'disabled title="이 기간의 은행 거래내역이 없어요"'}>통장 기록으로 변경</button>` : ''}</div></div>`;
 
   // --- monthly ---
   const mrows = keys.map(k => ({ k, ...B[k], inc: incBy[k] || 0, label: k.slice(2) }));
-  const sth = 'position:sticky;top:0;background:var(--card)';
   h += `<div class="card"><h2>월별 수입지출 <small>카드대금·저축·이체 제외 · 누르면 아래 월 상세가 바뀝니다</small></h2>${barChart(mrows, S.monthLimit, state.aMonth)}
-    <div style="height:10px"></div><div id="mTableWrap" style="max-height:320px;overflow-y:auto"><table><tr><th style="${sth}">월</th><th style="${sth}">지출 계</th><th style="${sth}">수입</th><th style="${sth}">판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 양호 기준(${won(S.monthGood)}) 이하면 양호, 월 생활비 한도(${won(S.monthLimit)}) 이하면 적정, 넘으면 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th style="${sth}">배달</th><th style="${sth}">배달 금액</th><th style="${sth}">술·유흥</th></tr>
-    ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${won(incBy[m.k] || 0)}</td><td>${(t => tag(t[0], t[2]))(tierOf(m.total, S.monthGood, S.monthLimit))}</td><td>${m.deliv}건</td><td>${won(m.delivAmt)}</td><td>${won(m.booze)}</td></tr>`; }).join('')}</table></div>
+    <div style="height:10px"></div><div id="mTableWrap" class="s5"><table><tr><th>월</th><th>지출 계</th><th>판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 양호 기준(${won(S.monthGood)}) 이하면 양호, 월 생활비 한도(${won(S.monthLimit)}) 이하면 적정, 넘으면 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th>고정비</th><th>비정기</th><th>변동비(식비)</th></tr>
+    ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${(t => tag(t[0], t[2]))(tierOf(m.total, S.monthGood, S.monthLimit))}</td><td>${won(m['고정'])}</td><td>${won(m['비정기'])}</td><td>${won(m['변동'])}(${won(m.cats['식비'] || 0)})</td></tr>`; }).join('')}</table></div>
     <div class="note">진행 중이거나 일부 기간만 있는 달은 한도 판정이 의미 없습니다.</div></div>`;
 
   // --- 대분류별 월별 지출 ---
@@ -510,6 +516,11 @@ function viewAnalysis() {
     const sw = `<i style="background:${stackColor[n]}${n === '그 외' ? ';opacity:.35' : ''}"></i>`, tx = `${sw}${esc(n)}`;
     return ok ? `<button type="button" data-act="catSel" data-v="${esc(key)}" style="font:inherit;font-size:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left">${tx}</button>` : `<span>${tx}</span>`;
   }).join('')}</div>` : '';
+  // --- 고정비 · 비정기 목록 (선택한 달) ---
+  const cur = B[state.aMonth];
+  const nList = nat => { const l = cur.items.filter(t => t._n === nat).sort((a, b) => b.amount - a.amount || (a.tx_date < b.tx_date ? 1 : a.tx_date > b.tx_date ? -1 : 0));
+    return `<div class="note" style="margin:0 0 6px">${nat} ${l.length}건 · ${won(cur[nat])}</div>` + (l.length ? `<div class="s5"><table>${l.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}<div class="note" style="margin:0">${esc((t.cls || '').replace('>', ' › '))}</div></td><td>${won(t.amount)}</td></tr>`).join('')}</table></div>` : '<div class="note">없음</div>'); };
+  h += `<div class="card"><h2>고정비 · 비정기 목록 <small>${state.aMonth} · 금액 큰 순</small></h2><div class="two"><div>${nList('고정')}</div><div>${nList('비정기')}</div></div></div>`;
   if (csel) h += `<div class="card"><h2>대분류별 월별 지출 <small>칩을 누르면 분류가 바뀝니다 · 막대를 누르면 아래 월 상세가 바뀝니다 · 차트에는 상위 5개 소분류만 보입니다</small></h2>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;align-items:center">${chipKeys.map(chipHtml).join('')}</div>
     ${subChips.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;padding-left:10px;border-left:2px solid var(--line);align-items:center">${subChips.map(chipHtml).join('')}</div>` : ''}
@@ -518,16 +529,16 @@ function viewAnalysis() {
     ${cmLim ? `<div class="note">한도 ${won(cmLim)}</div>` : ''}</div>`;
 
   // --- month detail ---
-  const cur = B[state.aMonth], cats = Object.entries(cur.cats).sort((a, b) => b[1] - a[1]);
-  const irreg = cur.items.filter(t => t._n === '비정기').sort((a, b) => a.tx_date < b.tx_date ? 1 : -1), top = [...cur.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
+  const cats = Object.entries(cur.cats).sort((a, b) => b[1] - a[1]);
+  const top = [...cur.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
   const im = incM[state.aMonth], cardUse = cur.items.filter(t => t.pay === 'card').reduce((s, t) => s + t.amount, 0);
   const cT = tierOf(cardUse, S.cardGood, S.cardLimit), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
   let incSec = '<div class="note">이번 달 수입 기록이 없습니다.</div>';
   if (im) {
     const itypes = Object.entries(im.types).sort((a, b) => b[1] - a[1]), itop = [...im.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
     incSec = `<div style="margin:6px 0 10px">수입 합계 <b class="pos">${won(im.total)}</b> <span class="note">${im.n}건</span></div>
-      <div class="two"><div><div class="note" style="margin:0 0 6px">종류별</div>${itypes.map(([c, v]) => `<div class="hbar go" data-inc="${esc(c)}" style="cursor:pointer"><span class="lbl">${esc(c)}</span><span class="track"><span style="width:${(v / itypes[0][1] * 100).toFixed(1)}%;background:var(--inc)"></span></span><span class="val">${won(v)} · ${pct(v / im.total)}</span></div>`).join('')}</div>
-        <div><div class="note" style="margin:0 0 6px">큰 수입 TOP 8</div><table>${itop.map(t => `<tr><td>${mmdd(t.tx_date)} ${esc(t.place || t.memo)}</td><td>${won(t.amount)}</td></tr>`).join('')}</table></div></div>`;
+      <div class="two"><div><div class="note" style="margin:0 0 6px">종류별</div><div class="s5">${itypes.map(([c, v]) => `<div class="hbar go" data-inc="${esc(c)}" style="cursor:pointer"><span class="lbl">${esc(c)}</span><span class="track"><span style="width:${(v / itypes[0][1] * 100).toFixed(1)}%;background:var(--inc)"></span></span><span class="val">${won(v)} · ${pct(v / im.total)}</span></div>`).join('')}</div></div>
+        <div><div class="note" style="margin:0 0 6px">큰 수입 TOP 8</div><div class="s5"><table>${itop.map(t => `<tr><td>${mmdd(t.tx_date)} ${esc(t.place || t.memo)}</td><td>${won(t.amount)}</td></tr>`).join('')}</table></div></div></div>`;
   }
   h += `<div class="card" id="mDetail"><h2>월 상세 <small><select id="aMonth" style="width:auto;font-size:13px;padding:4px 8px">${[...keys].reverse().map(k => `<option value="${k}" ${k === state.aMonth ? 'selected' : ''}>${k}${note(k)}</option>`).join('')}</select></small></h2>
     <div class="secT">수입</div>
@@ -546,16 +557,10 @@ function viewAnalysis() {
         const arrow = (extra.cat && lim) || extra.key ? '<span style="color:var(--sub)"> ›</span>' : '';   // 한도 줄은 › 를 첫 줄에 붙여 두 줄 이내로 (go 클래스의 ::after는 셋째 줄로 밀림)
         return `<div class="hbar${extra.cat && !lim ? ' go' : ''}"${extra.cat ? ` data-cat="${esc(extra.cat)}" style="cursor:pointer"` : extra.key ? ` data-sub="${esc(extra.key)}" style="cursor:pointer"` : ''}><span class="lbl" style="${extra.sub ? 'padding-left:14px;font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' : 'display:flex;align-items:center;white-space:nowrap'}">${lbl}</span><span class="track" style="position:relative;overflow:visible"><span style="width:${(v / mx * 100).toFixed(1)}%;border-radius:4px${bc ? ';background:' + bc : extra.sub ? ';opacity:.6' : ''}"></span>${ln}</span><span class="val"><span style="white-space:nowrap">${won(v)} · ${pct(v / cur.total)}${arrow}</span>${lim ? `<div style="font-size:11px;color:${tc};white-space:nowrap">한도 ${won(lim)}</div>` : ''}</span></div>`; };
       const head = `<div style="display:flex;justify-content:space-between;align-items:center;margin:0 0 6px"><span class="note" style="margin:0">대분류별</span>${withSubs.length ? `<button type="button" data-act="mdAll" style="font:inherit;font-size:11px;padding:2px 8px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--sub);cursor:pointer">${allOpen ? '모두 닫기' : '모두 열기'}</button>` : ''}</div>`;
-      return head + cats.map(([c, v]) => { const ss = subsOfCat(c); return bar(tg(c) + esc(c), v, limOf(c), { cat: c }) + (open[c] ? (ss.length ? ss.map(([s, u]) => bar('└ ' + esc(s), u, limOf(c + '>' + s), { sub: true, key: c + '>' + s })).join('') : '<div style="height:20px;margin:5px 0"></div>') : ''); }).join('');   // 소분류가 없으면 펼쳤을 때 빈 줄
+      return head + '<div>' + cats.map(([c, v]) => { const ss = subsOfCat(c); return bar(tg(c) + esc(c), v, limOf(c), { cat: c }) + (open[c] ? (ss.length ? ss.map(([s, u]) => bar('└ ' + esc(s), u, limOf(c + '>' + s), { sub: true, key: c + '>' + s })).join('') : '<div style="height:20px;margin:5px 0"></div>') : ''); }).join('') + '</div>';   // 소분류가 없으면 펼쳤을 때 빈 줄
     })()}
-    <div class="two" style="margin-top:14px"><div><div class="note" style="margin:0 0 6px">큰 지출 TOP 8</div><table>${top.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}</td><td>${won(t.amount)}</td></tr>`).join('')}</table></div>
-      <div><div class="note" style="margin:0 0 6px">비정기 ${irreg.length}건 · ${won(cur['비정기'])}</div>
-      ${irreg.length ? `<table>${irreg.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}<div class="note" style="margin:0">${esc((t.cls || '').replace('>', ' › '))}</div></td><td>${won(t.amount)}</td></tr>`).join('')}</table>` : '<div class="note">없음</div>'}</div></div>
+    <div style="margin-top:14px"><div class="note" style="margin:0 0 6px">큰 지출 TOP 8</div><div class="s5"><table>${top.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}</td><td>${won(t.amount)}</td></tr>`).join('')}</table></div></div>
     ${cur.cats['미분류'] ? `<div class="banner warn" style="margin-top:12px">분류가 비어 있는 지출 ${won(cur.cats['미분류'])}이 있습니다.</div>` : ''}</div>`;
-
-  // --- year limits ---
-  const yr = today.slice(0, 4), yLims = CL.filter(e => e.unit === 'y');
-  if (yLims.length) h += `<div class="card"><h2>연간 한도 <small>${yr}년 누적</small></h2>${yLims.map(e => { const u = spend.filter(t => t._m.startsWith(yr) && limMatch(e.key, t)).reduce((s, t) => s + t.amount, 0); return meter(esc(e.key.replace('>', ' › ')), u, e.amount, `<b>${won(u)}</b> / ${won(e.amount)} (${pct(u / e.amount)})`); }).join('')}</div>`;
 
   // --- 대전사랑카드(지역화폐) ---
   const snaps = [...(S.prepaidSnaps || [])].sort((a, b) => a.date < b.date ? -1 : 1);
@@ -611,6 +616,7 @@ function viewAnalysis() {
   saveAScroll();   // 다시 그리기 전 스크롤 위치 저장
   const hadScroll = !!state.aScroll;
   view().innerHTML = h;
+  fit5();   // 스크롤 위치를 되돌리기 전에 5줄 높이부터 맞춤
   const cw = $('#mChartWrap'), tw = $('#mTableWrap');
   const topOf = (wrap, row) => {
     const th = wrap.querySelector('th'), hh = th ? th.offsetHeight : 0, want = Math.max(0, row.getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop - hh);
@@ -664,7 +670,7 @@ function viewAnalysis() {
 }
 
 function viewSettings() {
-  const S = state.settings, rules = Object.entries(state.rules).sort((a, b) => a[0].localeCompare(b[0], 'ko'));
+  const S = state.settings, cf = cfOf(), rules = Object.entries(state.rules).sort((a, b) => a[0].localeCompare(b[0], 'ko')), ddS = x => x.replace(/-/g, '.');
   const pDays = payDaysOf(), pl = payments(todayISO()), np = pl[nextPayIdx(pl, todayISO())], pdFrom = dnum(np.pay) - dnum(todayISO()) <= 7 ? addM(np.ym, 1) : np.ym;   // 새 결제일 기본 적용월
   const cLims = catLimitsOf(), clKeys = [...new Set(state.tx.filter(t => t.kind === 'expense' && t.cls && !t.cls.startsWith('이체')).flatMap(t => { const c = catOf(t), s = subOf(t); return s ? [c, c + '>' + s] : [c]; }))].sort((a, b) => a.localeCompare(b, 'ko'));
   view().innerHTML = `<div class="card"><h2>한도·카드 설정</h2><div class="row2">
@@ -673,18 +679,26 @@ function viewSettings() {
       <div><label class="f">마이너스 인출 한도(원)</label><input id="sOd" inputmode="numeric" value="${S.overdraftLimit}"></div></div>
     <button class="btn" data-act="saveSettings">설정 저장</button></div>
 
+    <div class="card"><h2>필수 현금 · 저축 <small>현금흐름 · 현금 점검에 쓰여요</small></h2>
+      <label class="f" style="margin-top:0">필수 현금(원) <span class="note">월세·관리비·공과금</span></label><input id="cfFix" inputmode="numeric" value="${cf.fixedCash || ''}">
+      <button class="btn sec" data-act="cfSaveFix">필수 현금 저장</button>
+      <div class="secT" style="margin-top:16px">저축 <small class="note">시작 월부터 매달 급여일에 나감 (다음 줄이 시작될 때까지)</small></div>
+      <div class="s5"><table>${[...(cf.savings || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.from < b.e.from ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${ddS(e.from)}부터</td><td>${won(e.amount)}</td><td><button class="hreset" data-act="cfDelSav" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table></div>
+      <div class="row2" style="margin-top:8px"><div><label class="f">시작 월</label><input id="cfSavFrom" type="month"></div><div><label class="f">월 금액(원)</label><input id="cfSavAmt" inputmode="numeric"></div></div>
+      <button class="btn sec" data-act="cfAddSav">저축 줄 추가</button></div>
+
     <div class="card"><h2>대분류별 한도 <small>대분류 또는 '대분류 › 소분류' · 월/연 기준</small></h2>
-      ${cLims.length ? `<table>${cLims.map(e => state.clEdit === e.key   // 수정 중인 줄: 금액·월/연을 바로 고침
+      ${cLims.length ? `<div class="s5"><table>${cLims.map(e => state.clEdit === e.key   // 수정 중인 줄: 금액·월/연을 바로 고침
         ? `<tr><td style="text-align:left">${esc(e.key.replace('>', ' › '))}</td><td><input id="clEdAmt" inputmode="numeric" value="${e.amount.toLocaleString('ko-KR')}" style="width:110px;padding:4px 6px;font-size:13px"></td><td><select id="clEdUnit" style="width:auto;padding:4px;font-size:13px"><option value="m" ${e.unit === 'm' ? 'selected' : ''}>월</option><option value="y" ${e.unit === 'y' ? 'selected' : ''}>연</option></select></td><td style="white-space:nowrap"><button class="btn sm" data-act="saveCatLimit" data-key="${esc(e.key)}" style="margin:0 4px 0 0">저장</button><button class="btn sec sm" data-act="editCatLimit" data-key="" style="margin:0">취소</button></td></tr>`
-        : `<tr><td style="text-align:left">${esc(e.key.replace('>', ' › '))}</td><td>${won(e.amount)}</td><td>${e.unit === 'y' ? '연' : '월'}</td><td style="white-space:nowrap"><button class="btn sec sm" data-act="editCatLimit" data-key="${esc(e.key)}" style="margin:0 4px 0 0">수정</button><button class="btn sec sm" data-act="delCatLimit" data-key="${esc(e.key)}" style="margin:0">삭제</button></td></tr>`).join('')}</table>` : '<div class="note">설정된 한도가 없습니다.</div>'}
+        : `<tr><td style="text-align:left">${esc(e.key.replace('>', ' › '))}</td><td>${won(e.amount)}</td><td>${e.unit === 'y' ? '연' : '월'}</td><td style="white-space:nowrap"><button class="btn sec sm" data-act="editCatLimit" data-key="${esc(e.key)}" style="margin:0 4px 0 0">수정</button><button class="btn sec sm" data-act="delCatLimit" data-key="${esc(e.key)}" style="margin:0">삭제</button></td></tr>`).join('')}</table></div>` : '<div class="note">설정된 한도가 없습니다.</div>'}
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><select id="clKey" style="flex:1 1 140px;min-width:0">${clKeys.map(k => `<option value="${esc(k)}">${esc(k.replace('>', ' › '))}</option>`).join('')}</select>
         <input id="clAmt" inputmode="numeric" placeholder="금액(원)" autocomplete="off" style="flex:1 1 110px;min-width:0">
         <select id="clUnit" style="flex:0 0 72px;min-width:0"><option value="m">월</option><option value="y">연</option></select></div>
       <button class="btn sec" data-act="addCatLimit">추가</button>
-      <div class="note">같은 분류를 다시 추가하면 바뀝니다. 월 한도는 분석 탭의 월 상세·대분류별 차트에, 연 한도는 '연간 한도'에 표시돼요.</div></div>
+      <div class="note">같은 분류를 다시 추가하면 바뀝니다. 월 한도는 분석 탭의 월 상세·대분류별 차트에 표시돼요.</div></div>
 
     <div class="card"><h2>카드결제일(하나카드 기준)</h2>
-      <table>${pDays.map(e => `<tr><td>${esc(e.from)} 결제부터</td><td><b>${e.day}일</b></td></tr>`).join('')}</table>
+      <div class="s5"><table>${pDays.map(e => `<tr><td>${esc(e.from)} 결제부터</td><td><b>${e.day}일</b></td></tr>`).join('')}</table></div>
       <div class="row2" style="margin-top:12px"><div><label class="f">바뀐 결제일</label><select id="pdDay">${PAY_DAYS_OK.map(d => `<option value="${d}">${d}일</option>`).join('')}</select></div><div><label class="f">몇 월 결제부터</label><input id="pdFrom" type="month" value="${pdFrom}"></div></div>
       <button class="btn sec" data-act="addPayDay">결제일 변경 추가</button>
       <button class="btn sec" data-act="delPayDay" ${pDays.length > 1 ? '' : 'disabled'}>마지막 변경 지우기</button>
@@ -697,7 +711,7 @@ function viewSettings() {
       <div class="note">삭제하면 그 소분류를 쓰던 내역은 '일반'(용돈/기타는 '기타')으로 바뀌어요. 대분류를 바꾸려면 따로 요청하세요.</div></div>
 
     <div class="card"><h2>분류 규칙 <small>대분류(또는 '대분류>소분류') → 성격</small></h2>
-      <table>${rules.map(([k, n]) => `<tr><td>${esc(k)}</td><td><select data-rule="${esc(k)}" style="width:auto;padding:4px 8px;font-size:14px">${NATURES.map(x => `<option ${x === n ? 'selected' : ''}>${x}</option>`).join('')}</select></td><td>${state.rules[k] !== DEFAULT_RULES[k] || !(k in DEFAULT_RULES) ? `<button class="btn sec sm" data-act="delRule" data-key="${esc(k)}">삭제</button>` : ''}</td></tr>`).join('')}</table>
+      <div class="s5"><table>${rules.map(([k, n]) => `<tr><td>${esc(k)}</td><td><select data-rule="${esc(k)}" style="width:auto;padding:4px 8px;font-size:14px">${NATURES.map(x => `<option ${x === n ? 'selected' : ''}>${x}</option>`).join('')}</select></td><td>${state.rules[k] !== DEFAULT_RULES[k] || !(k in DEFAULT_RULES) ? `<button class="btn sec sm" data-act="delRule" data-key="${esc(k)}">삭제</button>` : ''}</td></tr>`).join('')}</table></div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><select id="rCat" style="flex:1 1 140px;min-width:0"><option value="">대분류 선택</option>${[...new Set(['미분류', '카드대금', ...allCats(), ...Object.keys(state.rules).filter(k => !k.includes('>')).map(normCls)])].sort((a, b) => a.localeCompare(b, 'ko')).map(c => `<option>${esc(c)}</option>`).join('')}</select>
         <input id="rSub" list="rSubs" placeholder="소분류 (비우면 대분류 기본값)" autocomplete="off" disabled style="flex:1 1 140px;min-width:0"><datalist id="rSubs"></datalist>
         <select id="rNat" style="flex:1 1 140px;min-width:0">${NATURES.map(x => `<option>${x}</option>`).join('')}</select></div>
@@ -836,7 +850,7 @@ function viewAsset() {
   }).join('');
   const warns = alertRows.filter(([r]) => aStatusCls(aS('대시보드', 'D' + r)) === 'warn').length;
   h += `<div class="card"><h2>경보 점검 <small>${warns ? warns + '건 확인 필요' : '모두 정상'}</small></h2>
-    <table><tr><th>항목</th><th>기준</th><th>현재</th><th>상태</th></tr>${ar}</table>
+    <div class="s5"><table><tr><th>항목</th><th>기준</th><th>현재</th><th>상태</th></tr>${ar}</table></div>
     ${P && L.risk != null && P.risk != null ? `<div class="note" style="margin-top:10px">위험자산 비중 추이: ${aPct(P.risk)} → ${aPct(L.risk)} ${L.risk < P.risk ? '(개선 중 — 매도 없이 유입으로 조정)' : L.risk > P.risk ? '(악화)' : '(변화 없음)'}</div>` : ''}</div>`;
 
   // ---- asset composition ----
@@ -889,16 +903,16 @@ function viewAsset() {
   // ---- holdings ----
   const hold = [];
   for (let r = 4; r <= 40; r++) { const nm = aS('종목기록', 'A' + r); if (typeof nm === 'string' && aNum(aS('종목기록', 'D' + r)) != null && !nm.startsWith('※')) hold.push(r); }
-  h += `<div class="card"><h2>보유 종목</h2><table><tr><th>종목</th><th>슬리브</th><th>평가액</th><th>평가손익</th><th>버킷 대비</th><th>상태</th></tr>${hold.map(r => {
+  h += `<div class="card"><h2>보유 종목</h2><div class="s5"><table><tr><th>종목</th><th>슬리브</th><th>평가액</th><th>평가손익</th><th>버킷 대비</th><th>상태</th></tr>${hold.map(r => {
     const pnl = aNum(aS('종목기록', 'F' + r));
     return `<tr><td>${esc(aS('종목기록', 'A' + r))} <span style="color:var(--sub);font-size:12px">${esc(aS('종목기록', 'M' + r) || '')}</span></td><td>${esc(aS('종목기록', 'B' + r))}</td><td>${won(aNum(aS('종목기록', 'D' + r)))}</td>
       <td class="${pnl >= 0 ? 'pos' : 'neg'}">${aSgn(pnl)}${won(pnl)}</td><td>${aPct(aNum(aS('종목기록', 'G' + r)))}</td><td>${aTag(aS('종목기록', 'L' + r))}</td></tr>`;
-  }).join('')}</table>
+  }).join('')}</table></div>
   ${hold.some(r => /소급/.test(String(aS('종목기록', 'I' + r) || ''))) ? '<div class="note" style="margin-top:10px">⚠ 반증 조건·매도 기준이 비어 있는 주도주가 있습니다 (엑셀 「종목기록」 I·J열 — 소급 작성 필요).</div>' : ''}</div>`;
 
   // ---- rule compliance ----
-  h += `<div class="card"><h2>규칙 5-B 준수 <small>종합: ${esc(aS('규칙준수', 'B11') || '-')}</small></h2><table><tr><th>지표</th><th>분모</th><th>분자</th><th>상태</th></tr>${[7, 8, 9].map(r =>
-    `<tr><td>${esc(aS('규칙준수', 'A' + r))}</td><td>${aS('규칙준수', 'B' + r) ?? '-'}</td><td>${aS('규칙준수', 'C' + r) ?? '-'}</td><td>${aTag(aS('규칙준수', 'E' + r))}</td></tr>`).join('')}</table></div>`;
+  h += `<div class="card"><h2>규칙 5-B 준수 <small>종합: ${esc(aS('규칙준수', 'B11') || '-')}</small></h2><div class="s5"><table><tr><th>지표</th><th>분모</th><th>분자</th><th>상태</th></tr>${[7, 8, 9].map(r =>
+    `<tr><td>${esc(aS('규칙준수', 'A' + r))}</td><td>${aS('규칙준수', 'B' + r) ?? '-'}</td><td>${aS('규칙준수', 'C' + r) ?? '-'}</td><td>${aTag(aS('규칙준수', 'E' + r))}</td></tr>`).join('')}</table></div></div>`;
 
   // ---- goal ----
   const g16 = aNum(aS('목표계산', 'B16')), g17 = aNum(aS('목표계산', 'B17')), g18 = aNum(aS('목표계산', 'B18'));
@@ -908,7 +922,7 @@ function viewAsset() {
     goalRows += `<tr><td>${esc(aS('목표계산', 'A' + r))}</td><td>${won(amt)}</td><td>${aS('목표계산', 'C' + r)}년 후</td><td>${won(aNum(aS('목표계산', 'D' + r)))}</td><td><b>${won(aNum(aS('목표계산', 'H' + r)))}</b></td></tr>`;
   }
   h += `<div class="card"><h2>목표 관리 <small>월 필요 적립액 vs 실제 저축</small></h2>
-    <table><tr><th>목표</th><th>목표 금액(오늘 돈)</th><th>시점</th><th>준비금</th><th>필요 월적립</th></tr>${goalRows}</table>
+    <div class="s5"><table><tr><th>목표</th><th>목표 금액(오늘 돈)</th><th>시점</th><th>준비금</th><th>필요 월적립</th></tr>${goalRows}</table></div>
     <div style="margin-top:12px;font-size:14px">필요 합계 <b>${won(g16)}</b> · 실제 저축 <b>${won(g17)}</b> · 부족 <b class="${g18 > 0 ? 'neg' : 'pos'}">${won(g18)}</b></div>
     <div class="note">${esc(aS('목표계산', 'B19') || '')} (현금 완충 861만원 달성 전까지는 참고용)</div></div>`;
 
@@ -965,16 +979,13 @@ function cfChart(R, sel, start, end, od) {
 }
 function cfSetupHtml(cf, open) {
   const dd = x => x.replace(/-/g, '.'), del = (act, i) => `<button class="hreset" data-act="${act}" data-i="${i}">삭제</button>`;
-  return `<div class="card"><details ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:700">가정값 <small class="note">월급 · 필수 현금 · 저축 · 목돈</small></summary>
+  return `<div class="card"><details ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:700">가정값 <small class="note">월급 · 목돈</small></summary>
     <div class="row2" style="margin-top:10px"><div><label class="f">월 실수령(원)</label><input id="cfInc" inputmode="numeric" value="${cf.income || ''}"></div><div><label class="f">급여일</label><input id="cfDay" inputmode="numeric" value="${cf.payday || 21}"></div>
-      <div><label class="f">필수 현금(원) <span class="note">월세·관리비·공과금</span></label><input id="cfFix" inputmode="numeric" value="${cf.fixedCash || ''}"></div><div><label class="f">마이너스통장 기한</label><input id="cfDdl" type="date" value="${esc(cf.deadline || '')}"></div></div>
+      <div><label class="f">마이너스통장 기한</label><input id="cfDdl" type="date" value="${esc(cf.deadline || '')}"></div></div>
     <button class="btn sec" data-act="cfSave">가정값 저장</button>
-    <div class="secT" style="margin-top:16px">저축 <small class="note">시작 월부터 매달 급여일에 나감 (다음 줄이 시작될 때까지)</small></div>
-    <table>${[...(cf.savings || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.from < b.e.from ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${dd(e.from)}부터</td><td>${won(e.amount)}</td><td>${del('cfDelSav', i)}</td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table>
-    <div class="row2" style="margin-top:8px"><div><label class="f">시작 월</label><input id="cfSavFrom" type="month"></div><div><label class="f">월 금액(원)</label><input id="cfSavAmt" inputmode="numeric"></div></div>
-    <button class="btn sec" data-act="cfAddSav">저축 줄 추가</button>
+    <div class="note">필수 현금 ${won(cf.fixedCash || 0)} · 저축 일정은 설정 탭에서 바꿔요</div>
     <div class="secT" style="margin-top:16px">목돈 <small class="note">보너스·환급 등 들어올 돈. 큰 지출은 − 로</small></div>
-    <table>${[...(cf.lumps || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.date < b.e.date ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${dd(e.date)} ${esc(e.name || '')}</td><td class="${e.amount < 0 ? 'neg' : 'pos'}">${won(e.amount)}</td><td>${del('cfDelLump', i)}</td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table>
+    <div class="s5"><table>${[...(cf.lumps || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.date < b.e.date ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${dd(e.date)} ${esc(e.name || '')}</td><td class="${e.amount < 0 ? 'neg' : 'pos'}">${won(e.amount)}</td><td>${del('cfDelLump', i)}</td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table></div>
     <div class="row2 snap3" style="margin-top:8px"><div><label class="f">날짜</label><input id="cfLDate" type="date"></div><div><label class="f">이름</label><input id="cfLName" placeholder="예: 복지포인트"></div><div><label class="f">금액(원)</label><input id="cfLAmt" inputmode="text" placeholder="예: 1200000"></div></div>
     <button class="btn sec" data-act="cfAddLump">목돈 줄 추가</button></details></div>`;
 }
@@ -996,7 +1007,7 @@ function viewCashflow() {
       ${row('가장 낮은 잔액', `<b class="${r.low.v < 0 ? 'neg' : ''}">${won(r.low.v)}</b><div class="note" style="margin:0">${r.low.d.replace(/-/g, '.')}</div>`)}</table>
     ${r.broke ? `<div class="banner bad" style="margin:10px 0 0">이 시나리오는 ${md(r.low.d)}에 마이너스 한도(${won(-od)})보다 내려가요. 카드값 출금이 실패할 수 있어요.</div>` : ''}</div>`;
   h += `<div class="card"><h2>잔액 흐름 <small>${scN} 진하게</small></h2>${cfChart(R, sel, st.date, r.end, od)}</div>`;
-  h += `<div class="card"><h2>월별 <small>${scN} · 단위 만원</small></h2><div style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">월</th><th>수입</th><th>카드값</th><th>저축</th><th>현금</th><th>결제 후</th><th>월말</th></tr>
+  h += `<div class="card"><h2>월별 <small>${scN} · 단위 만원</small></h2><div class="s5" style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">월</th><th>수입</th><th>카드값</th><th>저축</th><th>현금</th><th>결제 후</th><th>월말</th></tr>
     ${r.months.map(m => `<tr><td style="text-align:left">${m.ym.slice(5) === '01' || m === r.months[0] ? m.ym.slice(2, 4) + '.' : ''}${+m.ym.slice(5)}월</td><td class="pos">${man(m.in)}</td><td>${man(m.card)}</td><td>${man(m.sav)}</td><td>${man(m.fix + m.etc)}</td><td class="${m.post == null ? '' : nc(m.post)}">${m.post == null ? '-' : man(m.post)}</td><td class="${nc(m.end)}">${man(m.end)}</td></tr>`).join('')}</table></div>
     <div class="note">결제 후 = 그 달 카드값이 빠진 직후 잔액 (빨강은 마이너스). 현금 = 필수 현금 + 목돈 중 나갈 돈 + 이미 찍힌 통장 출금.</div>
     <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
@@ -1004,11 +1015,26 @@ function viewCashflow() {
 }
 async function cfPut(c) { const merged = { ...state.settings, cashflow: c }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; render(); }
 
+// 세로로 긴 목록(.s5): 5줄까지만 보이고 나머지는 스크롤. 다시 그려질 때·화면 크기가 바뀔 때·<details>를 열 때 높이를 다시 맞춤
+function fit5() {
+  document.querySelectorAll('#view .s5').forEach(el => {
+    if (el.offsetParent === null) return;
+    const tb = el.querySelector('table'), rows = tb ? [...tb.querySelectorAll('tr')].filter(r => r.querySelector('td')) : [...el.children];
+    if (rows.length > 5) el.style.maxHeight = Math.ceil(rows[4].getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop + 2) + 'px'; else el.style.maxHeight = '';
+  });
+}
+let fit5Wait = false;
+const fit5Soon = () => { if (fit5Wait) return; fit5Wait = true; requestAnimationFrame(() => { fit5Wait = false; fit5(); }); };
+new MutationObserver(fit5Soon).observe($('#view'), { childList: true, subtree: true });
+window.addEventListener('resize', fit5Soon);
+document.addEventListener('toggle', fit5Soon, true);
+
 function render() {
   if (state.shown === 'analysis') { saveAScroll(); state.aPageY = window.scrollY; }   // 분석 탭을 떠나기(또는 다시 그리기) 직전의 위치 저장
   const keepY = state.shown === state.tab && ['settings', 'cashflow'].includes(state.tab) ? window.scrollY : null;   // 설정·현금흐름 탭 안에서 다시 그릴 때(수정·추가·삭제)는 보던 위치 유지
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
   ({ input: viewInput, history: viewHistory, analysis: viewAnalysis, cashflow: viewCashflow, asset: viewAsset, settings: viewSettings })[state.tab]();
+  fit5();   // 스크롤 위치를 되돌리기 전에 5줄 높이부터 맞춤
   state.shown = state.tab;
   if (state.tab === 'analysis' && state.aPageY != null) { window.scrollTo(0, state.aPageY); state.aPageY = null; } else window.scrollTo(0, keepY ?? 0);
 }
@@ -1129,7 +1155,12 @@ const handlers = {
     const n = id => parseInt($(id).value.replace(/\D/g, ''), 10) || 0, day = n('#cfDay');
     if (!n('#cfInc')) throw new Error('월 실수령을 입력하세요');
     if (day < 1 || day > 31) throw new Error('급여일은 1~31 사이로 입력하세요');
-    await cfPut({ ...cfOf(), income: n('#cfInc'), payday: day, fixedCash: n('#cfFix'), deadline: $('#cfDdl').value }); toast('가정값 저장됨');
+    await cfPut({ ...cfOf(), income: n('#cfInc'), payday: day, deadline: $('#cfDdl').value }); toast('가정값 저장됨');
+  }),
+  cfSaveFix: () => run(async () => {
+    const v = $('#cfFix').value.replace(/[,\s]/g, '');
+    if (!/^\d+$/.test(v)) throw new Error('필수 현금을 숫자로 입력하세요 (0도 됨)');
+    await cfPut({ ...cfOf(), fixedCash: parseInt(v, 10) }); toast('필수 현금 저장됨');
   }),
   cfAddSav: () => run(async () => {
     const from = $('#cfSavFrom').value, v = $('#cfSavAmt').value.replace(/[,\s]/g, '');
