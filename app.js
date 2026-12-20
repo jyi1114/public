@@ -475,9 +475,14 @@ function viewAnalysis() {
 
   // --- monthly ---
   const mrows = keys.map(k => ({ k, ...B[k], inc: incBy[k] || 0, label: k.slice(2) }));
-  h += `<div class="card"><h2>월별 수입지출 <small>카드대금·저축·이체 제외 · 누르면 아래 월 상세가 바뀝니다</small></h2>${barChart(mrows, S.monthLimit, state.aMonth)}
+  const cur = B[state.aMonth], cardUse = cur.items.filter(t => t.pay === 'card').reduce((s, t) => s + t.amount, 0);
+  const cT = tierOf(cardUse, S.cardGood, S.cardLimit), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
+  h += `<div class="card"><h2>월별 수입지출 <small>카드대금·저축·이체 제외 · 월을 누르면 아래 판정이 그 달로 바뀝니다</small></h2>${barChart(mrows, S.monthLimit, state.aMonth)}
     <div style="height:10px"></div><div id="mTableWrap" class="s5"><table><tr><th>월</th><th>지출 계</th><th>판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 양호 기준(${won(S.monthGood)}) 이하면 양호, 월 생활비 한도(${won(S.monthLimit)}) 이하면 적정, 넘으면 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th>고정비</th><th>비정기</th><th>변동비(식비)</th></tr>
     ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${(t => tag(t[0], t[2]))(tierOf(m.total, S.monthGood, S.monthLimit))}</td><td>${won(m['고정'])}</td><td>${won(m['비정기'])}</td><td>${won(m['변동'])}(${won(m.cats['식비'] || 0)})</td></tr>`; }).join('')}</table></div>
+    <div style="margin:14px 0 4px;font-weight:700">${state.aMonth}<span class="note">${note(state.aMonth)}</span> 판정</div>
+    ${meter(`카드 사용액 · 양호 ${won(S.cardGood)} 이하`, cardUse, S.cardLimit, `<b>${won(cardUse)}</b> / ${won(S.cardLimit)} ${tag(cT[0], cT[2])}`, cT[1])}
+    ${meter(`월 생활비 · 양호 ${won(S.monthGood)} 이하`, cur.total, S.monthLimit, `<b>${won(cur.total)}</b> / ${won(S.monthLimit)} ${tag(mT[0], mT[2])}${cur.total > S.monthLimit ? ' · ' + won(cur.total - S.monthLimit) + ' 초과' : ''}`, mT[1])}
     <div class="note">진행 중이거나 일부 기간만 있는 달은 한도 판정이 의미 없습니다.</div></div>`;
 
   // --- 대분류별 월별 지출 ---
@@ -517,9 +522,8 @@ function viewAnalysis() {
     return ok ? `<button type="button" data-act="catSel" data-v="${esc(key)}" style="font:inherit;font-size:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left">${tx}</button>` : `<span>${tx}</span>`;
   }).join('')}</div>` : '';
   // --- 고정비 · 비정기 목록 (선택한 달) ---
-  const cur = B[state.aMonth];
   const nList = nat => { const l = cur.items.filter(t => t._n === nat).sort((a, b) => b.amount - a.amount || (a.tx_date < b.tx_date ? 1 : a.tx_date > b.tx_date ? -1 : 0));
-    return `<div class="note" style="margin:0 0 6px">${nat} ${l.length}건 · ${won(cur[nat])}</div>` + (l.length ? `<div class="s5"><table>${l.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}<div class="note" style="margin:0">${esc((t.cls || '').replace('>', ' › '))}</div></td><td>${won(t.amount)}</td></tr>`).join('')}</table></div>` : '<div class="note">없음</div>'); };
+    return `<div style="margin:0 0 8px;font-size:15px;font-weight:700;color:var(--text)">${nat === '고정' ? '고정비' : nat} ${l.length}건 · <span style="color:var(--accent)">${won(cur[nat])}</span></div>` + (l.length ? `<div class="s5"><table>${l.map(t => `<tr><td style="text-align:left">${mmdd(t.tx_date)} ${esc(t.place || t.memo)}<div class="note" style="margin:0">${esc((t.cls || '').replace('>', ' › '))}</div></td><td>${won(t.amount)}</td></tr>`).join('')}</table></div>` : '<div class="note">없음</div>'); };
   h += `<div class="card"><h2>고정비 · 비정기 목록 <small>${state.aMonth} · 금액 큰 순</small></h2><div class="two"><div>${nList('고정')}</div><div>${nList('비정기')}</div></div></div>`;
   if (csel) h += `<div class="card"><h2>대분류별 월별 지출 <small>칩을 누르면 분류가 바뀝니다 · 막대를 누르면 아래 월 상세가 바뀝니다 · 차트에는 상위 5개 소분류만 보입니다</small></h2>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;align-items:center">${chipKeys.map(chipHtml).join('')}</div>
@@ -531,8 +535,7 @@ function viewAnalysis() {
   // --- month detail ---
   const cats = Object.entries(cur.cats).sort((a, b) => b[1] - a[1]);
   const top = [...cur.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
-  const im = incM[state.aMonth], cardUse = cur.items.filter(t => t.pay === 'card').reduce((s, t) => s + t.amount, 0);
-  const cT = tierOf(cardUse, S.cardGood, S.cardLimit), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
+  const im = incM[state.aMonth];
   let incSec = '<div class="note">이번 달 수입 기록이 없습니다.</div>';
   if (im) {
     const itypes = Object.entries(im.types).sort((a, b) => b[1] - a[1]), itop = [...im.items].sort((a, b) => b.amount - a.amount).slice(0, 8);
@@ -544,8 +547,6 @@ function viewAnalysis() {
     <div class="secT">수입</div>
     ${incSec}
     <div class="secT">지출</div>
-    ${meter(`카드 사용액 · 양호 ${won(S.cardGood)} 이하`, cardUse, S.cardLimit, `<b>${won(cardUse)}</b> / ${won(S.cardLimit)} ${tag(cT[0], cT[2])}`, cT[1])}
-    ${meter(`월 생활비 · 양호 ${won(S.monthGood)} 이하`, cur.total, S.monthLimit, `<b>${won(cur.total)}</b> / ${won(S.monthLimit)} ${tag(mT[0], mT[2])}${cur.total > S.monthLimit ? ' · ' + won(cur.total - S.monthLimit) + ' 초과' : ''}`, mT[1])}
     ${(() => {   // 대분류별: 같은 폭·같은 눈금(가장 큰 대분류 기준). ▸ 버튼으로 소분류 펼치기(기본은 닫힘). 한도는 값 아래 작은 줄
       const limOf = k => (CL.find(e => e.unit === 'm' && e.key === k) || {}).amount || 0, open = state.mdOpen ??= {};
       const mx = Math.max(cats.length ? cats[0][1] : 1, ...CL.filter(e => e.unit === 'm' && cats.some(([c]) => e.key === c || e.key.startsWith(c + '>'))).map(e => e.amount));   // 눈금: 가장 큰 대분류와 한도 중 큰 값 (한도선이 막대 안에 들어오게)
@@ -641,12 +642,12 @@ function viewAnalysis() {
   else { alignM(); state.aScroll = { l: cw.scrollLeft, t: tw.scrollTop }; }   // 처음에는 선택한 달이 보이도록 정렬
   if (state.aAlign === 'month') alignM();
   state.aAlign = null;
-  const pick = e => {
+  const pick = (e, stay) => {   // stay: 월별 수입지출에서 누를 때는 화면을 월 상세로 옮기지 않음
     const el = e.target.closest('[data-month]'); if (!el || !B[el.dataset.month]) return;
-    state.aMonth = el.dataset.month; viewAnalysis();
+    state.aMonth = el.dataset.month; viewAnalysis(); if (stay) return;
     const d = $('#mDetail'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
-  const pickClosed = e => { const el = e.target.closest('[data-month]'); if (el && B[el.dataset.month]) state.mdOpen = {}; pick(e); };   // 월별 수입지출 그래프·표: 월 상세의 소분류는 모두 닫힌 채로
+  const pickClosed = e => { const el = e.target.closest('[data-month]'); if (el && B[el.dataset.month]) state.mdOpen = {}; pick(e, true); };   // 월별 수입지출 그래프·표: 월 상세의 소분류는 모두 닫힌 채로
   cw.onclick = pickClosed; tw.onclick = pickClosed;
   const cc = $('#catChartWrap');
   // 대분류별 차트 막대를 누르면 월 상세에서 그 대분류의 소분류만 펼침
