@@ -683,7 +683,7 @@ function viewSettings() {
     <button class="btn" data-act="saveSettings">설정 저장</button></div>
 
     <div class="card"><h2>필수 현금 · 저축 <small>현금흐름 · 현금 점검에 쓰여요</small></h2>
-      <label class="f" style="margin-top:0">필수 현금(원) <span class="note">월세·관리비·공과금</span></label><input id="cfFix" inputmode="numeric" value="${cf.fixedCash || ''}">
+      <label class="f" style="margin-top:0">필수 현금(원) <span class="note">월세·관리비·공과금·보험</span></label><input id="cfFix" inputmode="numeric" value="${cf.fixedCash || ''}">
       <label class="f">기타 현금 예산(원) <span class="note">경조사·지역화폐·교통 현금 등 카드 아닌 지출</span></label><input id="cfOther" inputmode="numeric" value="${cf.otherCash || ''}">
       <button class="btn sec" data-act="cfSaveFix">필수 현금·기타 현금 저장</button>
       <div class="secT" style="margin-top:16px">저축 <small class="note">시작 월부터 매달 급여일에 나감 (다음 줄이 시작될 때까지)</small></div>
@@ -721,7 +721,7 @@ function viewSettings() {
         <input id="rSub" list="rSubs" placeholder="소분류 (비우면 대분류 기본값)" autocomplete="off" disabled style="flex:1 1 140px;min-width:0"><datalist id="rSubs"></datalist>
         <select id="rNat" style="flex:1 1 140px;min-width:0">${NATURES.map(x => `<option>${x}</option>`).join('')}</select></div>
       <button class="btn sec" data-act="addRule">규칙 추가</button>
-      <div class="note">우선순위: 세부 예외 → 카드대금·저축/보험은 제외 → 내역의 '고정/비정기' 표시 → 대분류 기본값</div></div>
+      <div class="note">우선순위: 세부 예외(예: 저축/보험>보험·자동차보험은 고정) → 카드대금·저축/보험은 제외 → 내역의 '고정/비정기' 표시 → 대분류 기본값</div></div>
 
     <div class="card"><h2>데이터 가져오기·내보내기</h2>
       <label class="f">기존 내역 가져오기 (import.json)</label><input id="fImport" type="file" accept=".json,application/json">
@@ -1019,7 +1019,7 @@ function cfSim(sc, today, st, span = 12) {   // 시나리오 sc의 월 생활비
     const isSav = c => { const [a, b = ''] = c.split('>'); return (a === '저축/보험' && !/보험/.test(b)) || c.startsWith('이체>ISA') || /청약/.test(c); };
     if (!bk.some(t => t.kind === 'income' && (t.cls || '').startsWith('수입>급여'))) add(d, 'in', cf.income || 0);
     add(d, 'sav', Math.max(0, savOf(cur) - sum(t => t.kind === 'expense' && isSav(t.cls || ''))));
-    add(d, 'fix', Math.max(0, (cf.fixedCash || 0) - sum(t => t.kind === 'expense' && /^주거\/통신>(월세|관리비|공과금)/.test(t.cls || ''))));
+    add(d, 'fix', Math.max(0, (cf.fixedCash || 0) - sum(t => t.kind === 'expense' && /^주거\/통신>(월세|관리비|공과금)|^저축\/보험>.*보험/.test(t.cls || ''))));
   }
   if (cf.otherCash) { if (tm.slice(0, 7) === cur) add(tm, 'etc', Math.round(cf.otherCash * (+ymDay(cur, 31).slice(8) - +today.slice(8)) / +ymDay(cur, 31).slice(8))); for (let ym = addM(cur, 1); ym <= endYm; ym = addM(ym, 1)) add(ymDay(ym, 1), 'etc', cf.otherCash); }   // 기타 현금: 이번 달은 남은 날 비율만큼 내일, 다음 달부터는 매달 1일
   (cf.lumps || []).forEach(l => { const v = Number(l.amount) || 0; if (v > 0) add(l.date, 'in', v); else add(l.date, 'etc', -v); });
@@ -1079,7 +1079,7 @@ function viewCashflow() {
   h += `<div class="card"><h2>월별 <small>${scN} · 단위 만원</small></h2><div class="s5" style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">월</th><th>수입</th><th>카드값</th><th>저축</th><th>현금</th><th>결제 후</th><th>월말</th></tr>
     ${r.months.map(m => `<tr><td style="text-align:left">${m.ym.slice(5) === '01' || m === r.months[0] ? m.ym.slice(2, 4) + '.' : ''}${+m.ym.slice(5)}월</td><td class="pos">${man(m.in)}</td><td>${man(m.card)}</td><td>${man(m.sav)}</td><td>${man(m.fix + m.etc)}</td><td class="${m.post == null ? '' : nc(m.post)}">${m.post == null ? '-' : man(m.post)}</td><td class="${nc(m.end)}">${man(m.end)}</td></tr>`).join('')}</table></div>
     <div class="note">결제 후 = 그 달 카드값이 빠진 직후 잔액 (빨강은 마이너스). 현금 = 필수 현금 + 기타 현금 예산 + 목돈 중 나갈 돈 + 이미 찍힌 통장 출금.</div>
-    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 급여일·결제일이 지났는데 통장 파일에 아직 안 찍힌 급여·카드값·저축·필수 현금(월세·관리비·공과금 중 남은 몫)은 내일 들어오고 나가는 것으로 계산해요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
+    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 급여일·결제일이 지났는데 통장 파일에 아직 안 찍힌 급여·카드값·저축·필수 현금(월세·관리비·공과금·보험 중 남은 몫)은 내일 들어오고 나가는 것으로 계산해요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자는 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
   view().innerHTML = h + cfSetupHtml(cf, false);
 }
 async function cfPut(c) { const merged = { ...state.settings, cashflow: c }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; render(); }
