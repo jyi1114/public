@@ -27,7 +27,7 @@ const tierOf = (v, good, lim) => v > lim ? ['초과', 'over', 'bad'] : v > good 
 const CASH_GOAL = 8610000;   // 현금 완충 목표 (생활비 3개월분, 전략서 5.1-A ①)
 const BIG_SPEND = 200000;   // 이 금액 이상 결제는 '이 속도면' 예상에서 늘리지 않음
 const DELIVERY_PAT =/우아한형제들|배달의민족|배민|땡겨요|요기요|쿠팡이츠|위대한상상/;   // 배달 앱 사용처 → 가져올 때 '식비>배달'로 자동 분류
-const DEFAULT_SETTINGS = { monthLimit: 2350000, cardLimit: 1910000, monthGood: 1960000, cardGood: 1460000, payDays: [{ from: '2026-07', day: 21 }, { from: '2027-01', day: 13 }], overdraftLimit: 2500000 };
+const DEFAULT_SETTINGS = { monthLimit: 2350000, monthGood: 1960000, payDays: [{ from: '2026-07', day: 21 }, { from: '2027-01', day: 13 }], overdraftLimit: 2500000 };
 const DEFAULT_RULES = { '식비': '변동', '교통/차량': '변동', '주거/통신': '고정', '생활용품': '변동', '건강/문화': '변동',
   '경조사': '비정기', '교육/육아': '변동', '세금/이자': '비정기', '카드대금': '제외', '저축/보험': '제외', '이체': '제외',
   '미분류': '변동', '용돈/기타': '변동', '의복/미용': '변동' };
@@ -476,12 +476,14 @@ function viewAnalysis() {
   // --- monthly ---
   const mrows = keys.map(k => ({ k, ...B[k], inc: incBy[k] || 0, label: k.slice(2) }));
   const cur = B[state.aMonth], cardUse = cur.items.filter(t => t.pay === 'card').reduce((s, t) => s + t.amount, 0);
-  const cT = tierOf(cardUse, S.cardGood, S.cardLimit), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
+  const cfA = cfOf(), otherUsed = cur.items.filter(t => t.pay !== 'card' && t._n !== '고정').reduce((s, t) => s + t.amount, 0), reserve = Math.max(cfA.otherCash || 0, otherUsed), cG = Math.max(0, S.monthGood - (cfA.fixedCash || 0) - reserve), cL = Math.max(0, S.monthLimit - (cfA.fixedCash || 0) - reserve);
+  const cT = tierOf(cardUse, cG, cL), mT = tierOf(cur.total, S.monthGood, S.monthLimit);
   h += `<div class="card"><h2>월별 수입지출 <small>카드대금·저축·이체 제외 · 월을 누르면 아래 판정이 그 달로 바뀝니다</small></h2>${barChart(mrows, S.monthLimit, state.aMonth)}
     <div style="height:10px"></div><div id="mTableWrap" class="s5"><table><tr><th>월</th><th>지출 계</th><th>판정 <span class="tip" tabindex="0" role="button" aria-label="판정 설명">ⓘ<span class="tipbox">그 달 지출 합계(카드대금·저축·이체 제외)가 양호 기준(${won(S.monthGood)}) 이하면 양호, 월 생활비 한도(${won(S.monthLimit)}) 이하면 적정, 넘으면 초과. 진행 중이거나 일부 기간만 있는 달은 참고용이에요.</span></span></th><th>고정비</th><th>비정기</th><th>변동비(식비)</th></tr>
     ${[...mrows].reverse().map(m => { const sel = m.k === state.aMonth; return `<tr data-month="${m.k}" style="cursor:pointer;${sel ? 'background:var(--bg)' : ''}"><td style="${sel ? 'box-shadow:inset 3px 0 0 var(--accent);font-weight:700' : ''}">${m.k}<span class="note">${note(m.k)}</span></td><td><b>${won(m.total)}</b></td><td>${(t => tag(t[0], t[2]))(tierOf(m.total, S.monthGood, S.monthLimit))}</td><td>${won(m['고정'])}</td><td>${won(m['비정기'])}</td><td>${won(m['변동'])}(${won(m.cats['식비'] || 0)})</td></tr>`; }).join('')}</table></div>
     <div style="margin:14px 0 4px;font-weight:700">${state.aMonth}<span class="note">${note(state.aMonth)}</span> 판정</div>
-    ${meter(`카드 사용액 · 양호 ${won(S.cardGood)} 이하`, cardUse, S.cardLimit, `<b>${won(cardUse)}</b> / ${won(S.cardLimit)} ${tag(cT[0], cT[2])}`, cT[1])}
+    ${meter(`카드 사용액 · 양호 ${won(cG)} 이하`, cardUse, cL, `<b>${won(cardUse)}</b> / ${won(cL)} ${tag(cT[0], cT[2])}`, cT[1])}
+    <div class="note">카드 기준 = 생활비 − 필수 현금 ${won(cfA.fixedCash || 0)} − 기타 현금 ${won(reserve)} (예산 ${won(cfA.otherCash || 0)} · 이 달 카드 외 지출 ${won(otherUsed)} 중 큰 것)</div>
     ${meter(`월 생활비 · 양호 ${won(S.monthGood)} 이하`, cur.total, S.monthLimit, `<b>${won(cur.total)}</b> / ${won(S.monthLimit)} ${tag(mT[0], mT[2])}${cur.total > S.monthLimit ? ' · ' + won(cur.total - S.monthLimit) + ' 초과' : ''}`, mT[1])}
     <div class="note">진행 중이거나 일부 기간만 있는 달은 한도 판정이 의미 없습니다.</div></div>`;
 
@@ -674,18 +676,20 @@ function viewSettings() {
   const S = state.settings, cf = cfOf(), rules = Object.entries(state.rules).sort((a, b) => a[0].localeCompare(b[0], 'ko')), ddS = x => x.replace(/-/g, '.');
   const pDays = payDaysOf(), pl = payments(todayISO()), np = pl[nextPayIdx(pl, todayISO())], pdFrom = dnum(np.pay) - dnum(todayISO()) <= 7 ? addM(np.ym, 1) : np.ym;   // 새 결제일 기본 적용월
   const cLims = catLimitsOf(), clKeys = [...new Set(state.tx.filter(t => t.kind === 'expense' && t.cls && !t.cls.startsWith('이체')).flatMap(t => { const c = catOf(t), s = subOf(t); return s ? [c, c + '>' + s] : [c]; }))].sort((a, b) => a.localeCompare(b, 'ko'));
-  view().innerHTML = `<div class="card"><h2>한도·카드 설정</h2><div class="row2">
-      <div><label class="f">월 생활비 한도(원)</label><input id="sMonth" inputmode="numeric" value="${S.monthLimit}"></div><div><label class="f">카드 사용 한도(원)</label><input id="sCard" inputmode="numeric" value="${S.cardLimit}"></div>
-      <div><label class="f">월 생활비 양호 기준(원)</label><input id="sMonthGood" inputmode="numeric" value="${S.monthGood}"></div><div><label class="f">카드 양호 기준(원)</label><input id="sCardGood" inputmode="numeric" value="${S.cardGood}"></div>
+  view().innerHTML = `<div class="card"><h2>한도 설정</h2><div class="row2">
+      <div><label class="f">월 생활비 한도(원)</label><input id="sMonth" inputmode="numeric" value="${S.monthLimit}"></div><div><label class="f">월 생활비 양호 기준(원)</label><input id="sMonthGood" inputmode="numeric" value="${S.monthGood}"></div>
       <div><label class="f">마이너스 인출 한도(원)</label><input id="sOd" inputmode="numeric" value="${S.overdraftLimit}"></div></div>
+    <div class="note">카드 기준(자동) = 생활비 − 필수 현금 ${won(cf.fixedCash || 0)} − 기타 현금 (예산 ${won(cf.otherCash || 0)}과 그 달 실제 중 큰 것) → 이번 설정이면 양호 ${won(Math.max(0, S.monthGood - (cf.fixedCash || 0) - (cf.otherCash || 0)))} · 적정 ${won(Math.max(0, S.monthLimit - (cf.fixedCash || 0) - (cf.otherCash || 0)))}</div>
     <button class="btn" data-act="saveSettings">설정 저장</button></div>
 
     <div class="card"><h2>필수 현금 · 저축 <small>현금흐름 · 현금 점검에 쓰여요</small></h2>
       <label class="f" style="margin-top:0">필수 현금(원) <span class="note">월세·관리비·공과금</span></label><input id="cfFix" inputmode="numeric" value="${cf.fixedCash || ''}">
-      <button class="btn sec" data-act="cfSaveFix">필수 현금 저장</button>
+      <label class="f">기타 현금 예산(원) <span class="note">경조사·지역화폐·교통 현금 등 카드 아닌 지출</span></label><input id="cfOther" inputmode="numeric" value="${cf.otherCash || ''}">
+      <button class="btn sec" data-act="cfSaveFix">필수 현금·기타 현금 저장</button>
       <div class="secT" style="margin-top:16px">저축 <small class="note">시작 월부터 매달 급여일에 나감 (다음 줄이 시작될 때까지)</small></div>
-      <div class="s5"><table>${[...(cf.savings || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.from < b.e.from ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${ddS(e.from)}부터</td><td>${won(e.amount)}</td><td><button class="hreset" data-act="cfDelSav" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table></div>
-      <div class="row2" style="margin-top:8px"><div><label class="f">시작 월</label><input id="cfSavFrom" type="month"></div><div><label class="f">월 금액(원)</label><input id="cfSavAmt" inputmode="numeric"></div></div>
+      <div class="s5"><table>${[...(cf.savings || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.from < b.e.from ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${ddS(e.from)}부터</td><td>${won(e.amount)}<div class="note" style="margin:0">${(p => `도약 ${won(p.doyak)} · ISA ${won(p.isa)} · 청약 ${won(p.cheong)}`)(savParts(e))}</div></td><td><button class="hreset" data-act="cfDelSav" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table></div>
+      <div class="row2" style="margin-top:8px"><div><label class="f">시작 월</label><input id="cfSavFrom" type="month"></div><div><label class="f">도약(원)</label><input id="cfSavDoyak" inputmode="numeric"></div><div><label class="f">ISA(원)</label><input id="cfSavIsa" inputmode="numeric"></div><div><label class="f">청약(원)</label><input id="cfSavCheong" inputmode="numeric"></div></div>
+      <div class="note">합계가 매달 급여일에 통장에서 나가요</div>
       <button class="btn sec" data-act="cfAddSav">저축 줄 추가</button></div>
 
     <div class="card"><h2>대분류별 한도 <small>대분류 또는 '대분류 › 소분류' · 월/연 기준</small></h2>
@@ -807,6 +811,52 @@ function assetLadderCond() {
     <div class="note" style="margin:4px 0 0">${last6.map(k => `${k.slice(2)} ${(B[k].total / 10000).toFixed(0)}만 ${B[k].total <= S.monthLimit ? '○' : '✕'}`).join(' · ')}</div></div>`;
 }
 
+// 자산 시나리오: 현금흐름 시뮬(cfSim) 위에 도약·청약·ISA·연금 잔액을 월별로 쌓아 순자산을 예측
+function asSim(sc, today, st, L) {
+  const cf = cfOf(), A = asOf(), d0 = aToDate(L.date).toISOString().slice(0, 10), cur = today.slice(0, 7), endYm = A.doyakEnd ? addM(A.doyakEnd.slice(0, 7), 6) : addM(cur, 36);
+  let n = 0; for (let ym = cur; ym < endYm; ym = addM(ym, 1)) n++;
+  const R = cfSim(sc, today, st, n), sv = [...(cf.savings || [])].sort((a, b) => a.from < b.from ? -1 : 1), f = Math.pow(1 + (Number(A.ret) || 0), 1 / 12), rows = [], pension = L.pension || 0;
+  let doyak = L.doyak || 0, cheong = L.cheongyak || 0, isa = (L.bucket || 0) + (L.deposit || 0), extra = 0;
+  for (let ym = d0.slice(0, 7); ym <= endYm; ym = addM(ym, 1)) {
+    const pd = ymDay(ym, cf.payday || 21), p = savParts(sv.filter(e => e.from <= ym).pop() || {}), md = A.doyakEnd && A.doyakEnd > d0 && A.doyakEnd.slice(0, 7) === ym ? A.doyakEnd : '';
+    const mat = () => { extra += A.doyakPay > 0 ? A.doyakPay : doyak; doyak = 0; }, con = () => { if (pd > d0) { doyak += p.doyak; cheong += p.cheong; isa += p.isa; } };
+    if (ym > d0.slice(0, 7)) isa *= f;
+    if (md && md <= pd) { mat(); con(); } else { con(); if (md) mat(); }
+    if (ym >= cur) { const mo = R.months.find(m => m.ym === ym), v = { doyak: Math.round(doyak), cheong: Math.round(cheong), pension: Math.round(pension), isa: Math.round(isa), cash: Math.round((mo ? mo.end : 0) + extra) }; rows.push({ ym, ...v, net: v.doyak + v.cheong + v.pension + v.isa + v.cash }); }
+  }
+  return { rows, R, endYm, monthly: R.monthly };
+}
+function asChart(S3, sel, M) {
+  const W = 380, H = 200, pl = 38, pr = 6, pt = 10, pb = 20, d0 = aToDate(M[0].date).toISOString().slice(0, 10), endYm = S3[sel].endYm, end = ymDay(endYm, 31);
+  const all = [...Object.values(S3).flatMap(s => s.rows.map(r => r.net)), ...M.map(m => m.total)], mx = Math.max(...all, 0), mn = Math.min(...all, 0), hi = mx * 1.05 + 1, lo = mn * 1.05 - 1;
+  const x0 = dnum(d0), x1 = dnum(end), X = d => (pl + (W - pl - pr) * (dnum(d) - x0) / (x1 - x0 || 1)).toFixed(1), Y = v => (pt + (H - pt - pb) * (1 - (v - lo) / (hi - lo))).toFixed(1);
+  const lab = v => `<text x="${pl - 4}" y="${+Y(v) + 4}" text-anchor="end" style="font-size:10px">${Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(1) + '억' : Math.round(v / 10000) + '만'}</text>`;
+  let g = `<line x1="${pl}" x2="${W - pr}" y1="${Y(0)}" y2="${Y(0)}" style="stroke:var(--text)" stroke-dasharray="4 3"/>` + lab(0) + lab(mx) + (mn < 0 ? lab(mn) : '');
+  for (let ym = d0.slice(0, 7); ym <= endYm; ym = addM(ym, 1)) if (ym.slice(5) === '01') g += `<text x="${X(ym + '-01')}" y="${H - 6}" text-anchor="middle" style="font-size:10px">'${ym.slice(2, 4)}</text>`;
+  const line = k => { const c = CF_SC.find(s => s[0] === k)[2], on = k === sel; return `<path d="M${S3[k].rows.map(r => X(ymDay(r.ym, 31)) + ',' + Y(r.net)).join('L')}" fill="none" style="stroke:${c}" stroke-width="${on ? 2.5 : 1.2}" opacity="${on ? 1 : 0.45}"/>`; };
+  g += CF_SC.filter(s => s[0] !== sel).map(s => line(s[0])).join('') + line(sel) + M.map(m => `<circle cx="${X(aToDate(m.date).toISOString().slice(0, 10))}" cy="${Y(m.total)}" r="3" style="fill:var(--text)"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block" role="img">${g}</svg><div class="lg">${CF_SC.map(([k, n, c]) => `<span><i style="background:${c}"></i>${n} 월 ${Math.round(S3[k].monthly / 10000)}만</span>`).join('')}<span>점: 실제 기록(자산관리시트)</span></div>`;
+}
+function assetScenarioCard() {
+  const M = state.asset ? aMonths() : [], today = todayISO(), cf = cfOf(), st = cfStart(today);
+  if (!M.length || !st || !cf.income) return `<div class="card"><h2>자산 시나리오</h2><div class="note">현금흐름 탭의 월 실수령과 통장 잔액 기록이 있어야 계산돼요</div></div>`;
+  const L = M[M.length - 1], A = asOf(), sel = state.cfSc || 'good', S3 = Object.fromEntries(CF_SC.map(([k]) => [k, asSim(k, today, st, L)])), X = S3[sel], r = X.R, rows = X.rows;
+  const ymL = ym => `${ym.slice(2, 4)}년 ${+ym.slice(5)}월`, man = v => Math.round(v / 10000).toLocaleString('ko-KR'), row = (k, v) => `<tr><td style="text-align:left">${k}</td><td>${v}</td></tr>`, at = ym => rows.find(x => x.ym === ym), net = x => `<b class="${x.net < 0 ? 'neg' : ''}">${won(x.net)}</b>`;
+  const mats = A.doyakEnd ? A.doyakEnd.slice(0, 7) : '', yms = [...new Set([...rows.filter(x => x.ym.slice(5) === '12').map(x => x.ym), ...(mats && at(mats) ? [mats] : []), X.endYm])].sort();
+  const sum = [2027, 2028, 2029].map(y => at(y + '-12') ? row(`${y}년 말`, net(at(y + '-12'))) : '').join('') + (mats && at(mats) ? row(`도약 만기 <span class="note">${ymL(mats)}</span>`, net(at(mats))) : '') + row(`마지막 <span class="note">${ymL(X.endYm)}</span>`, net(at(X.endYm)));
+  return `<div class="card"><h2>자산 시나리오 <small>순자산 예측 · ${ymL(X.endYm)}까지</small></h2>
+    <div class="seg" style="margin-bottom:6px">${CF_SC.map(([k, n]) => `<button type="button" data-act="cfSc" data-v="${k}" class="${k === sel ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <div class="note" style="margin:0 0 8px">현금흐름 탭과 같은 선택</div>
+    <table>${sum}${row('마이너스 졸업 <span class="note">이날부터 계속 0원 이상</span>', r.zero === 'now' ? tag('이미 0 이상', 'ok') : r.zero ? `<b>${ymL(r.zero.slice(0, 7))} ${+r.zero.slice(8)}일</b>` : tag('기간 안에 안 됨', 'bad'))}${row(`현금 완충 ${man(CASH_GOAL)}만`, r.goal ? `<b>${ymL(r.goal)}</b>` : '기간 안에 안 됨')}</table>
+    <div style="height:10px"></div>${asChart(S3, sel, M)}
+    <div class="secT" style="margin-top:14px">연말별 구성 <small class="note">${CF_SC.find(s => s[0] === sel)[1]} · 단위 만원</small></div>
+    <div class="s5" style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">시점</th><th>도약</th><th>청약</th><th>ISA</th><th>연금</th><th>현금</th><th>순자산</th></tr>${yms.map(ym => { const x = at(ym); return `<tr><td style="text-align:left">${ymL(ym)}</td><td>${man(x.doyak)}</td><td>${man(x.cheong)}</td><td>${man(x.isa)}</td><td>${man(x.pension)}</td><td class="${x.cash < 0 ? 'neg' : ''}">${man(x.cash)}</td><td><b>${man(x.net)}</b></td></tr>`; }).join('')}</table></div>
+    <div class="note">수익률은 가정이에요(보장 아님). ISA 연 ${+(A.ret * 100).toFixed(2)}% 월복리, 도약은 넣은 원금만 쌓다가 만기일에 만기 수령액으로 바뀌어 현금으로 옮겨져요(만기 수령액이 비어 있으면 원금). 청약 이자는 0, 연금은 그대로. 현금 = 현금흐름 탭의 통장 예측 잔액(마이너스면 마이너스통장) + 도약 만기금.</div>
+    <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">가정값 <small class="note">수익률 · 도약 만기</small></summary>
+      <div class="row2" style="margin-top:10px"><div><label class="f">ISA 연 수익률(%)</label><input id="asRet" inputmode="decimal" value="${+(A.ret * 100).toFixed(2)}"></div><div><label class="f">도약 만기일</label><input id="asDoyakEnd" type="date" value="${esc(A.doyakEnd || '')}"></div><div><label class="f">만기 예상 수령액(원)</label><input id="asDoyakPay" inputmode="numeric" value="${A.doyakPay || ''}"></div></div>
+      <button class="btn sec" data-act="asSave">가정값 저장</button>${A.doyakEnd ? '' : '<div class="note">도약 만기일을 넣으면 만기 + 6개월까지 보여 줘요. 지금은 36개월</div>'}</details></div>`;
+}
+
 function viewAsset() {
   if (!state.asset) {
     view().innerHTML = `<div class="card"><h2>자산</h2><div class="note" style="margin:0">아직 자산관리시트를 올리지 않았습니다. 입력 탭 → '엑셀 올리기'에서 자산관리시트_YYMMDD.xlsx를 올리세요.</div></div>
@@ -838,6 +888,7 @@ function viewAsset() {
       <div>누적 손익<b class="${(L.cumPnl || 0) >= 0 ? 'pos' : 'neg'}">${aSgn(L.cumPnl)}${won(L.cumPnl)}</b></div>
     </div></div>`;
 
+  h += assetScenarioCard();
   h += assetSpendCard();
 
   // ---- alerts ----
@@ -932,17 +983,19 @@ function viewAsset() {
 
 // ---------- 현금흐름 (시나리오별 통장 잔액 예측) ----------
 const CF_SC = [['good', '양호', 'var(--ok)'], ['limit', '적정', 'var(--accent)'], ['pace', '지금 속도', 'var(--c6)']];
-const cfOf = () => ({ income: 0, payday: 21, fixedCash: 0, deadline: '', savings: [], lumps: [], ...(state.settings.cashflow || {}) });
+const cfOf = () => ({ income: 0, payday: 21, fixedCash: 0, otherCash: 0, deadline: '', savings: [], lumps: [], ...(state.settings.cashflow || {}) });
+const savParts = e => (e.doyak == null && e.isa == null && e.cheong == null) ? { doyak: e.amount || 0, isa: 0, cheong: 0 } : { doyak: e.doyak || 0, isa: e.isa || 0, cheong: e.cheong || 0 };   // 옛 줄(합계만 있음)은 전부 도약으로 봄
+const asOf = () => ({ ret: 0.054, doyakEnd: '', doyakPay: 0, ...(state.settings.assetSc || {}) });
 function cfStart(today) {   // 시작 잔액: 오늘까지의 통장 잔액 기록(직접 입력 · 은행 거래내역) 중 가장 최근 것
   const S = state.settings, last = l => [...(l || [])].filter(s => s.date <= today && !isNaN(Number(s.balance))).sort((a, b) => a.date < b.date ? -1 : 1).pop();
   const bs = last(S.bankSnaps), ba = last(S.bankAuto), b = bs && (!ba || bs.date >= ba.date) ? { ...bs, src: '통장 잔액 기록' } : ba ? { ...ba, src: '은행 거래내역' } : null;
   return b && { date: b.date, v: Number(b.balance), src: b.src };
 }
-function cfSim(sc, today, st) {   // 시나리오 sc의 월 생활비로 오늘부터 12개월 뒤 말일까지 통장 잔액을 날짜별로 계산
-  const cf = cfOf(), S = state.settings, cur = today.slice(0, 7), endYm = addM(cur, 12), end = ymDay(endYm, 31), od = Number(S.overdraftLimit) || 0;
+function cfSim(sc, today, st, span = 12) {   // 시나리오 sc의 월 생활비로 오늘부터 span개월 뒤 말일까지 통장 잔액을 날짜별로 계산
+  const cf = cfOf(), S = state.settings, cur = today.slice(0, 7), endYm = addM(cur, span), end = ymDay(endYm, 31), od = Number(S.overdraftLimit) || 0;
   const B = aMonthStats(), past3 = Object.keys(B).filter(k => k < cur).sort().slice(-3);
   const monthly = sc === 'good' ? S.monthGood : sc === 'limit' ? S.monthLimit : (past3.length ? past3.reduce((s, k) => s + B[k].total, 0) / past3.length : S.monthLimit);
-  const cardM = Math.max(0, monthly - (cf.fixedCash || 0)), cards = state.tx.filter(t => isSpend(t) && t.pay === 'card'), sched = {};   // 한 달 카드 몫 = 생활비 − 필수 현금
+  const cardM = Math.max(0, monthly - (cf.fixedCash || 0) - (cf.otherCash || 0)), cards = state.tx.filter(t => isSpend(t) && t.pay === 'card'), sched = {};   // 한 달 카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산
   cards.filter(t => t.tx_date > today).forEach(t => { const m = t.tx_date.slice(0, 7); sched[m] = (sched[m] || 0) + t.amount; });   // 미래 날짜로 들어 있는 할부는 카드 몫 안에서 먼저 씀
   const dailyOf = ym => Math.max(0, cardM - (sched[ym] || 0)) / +ymDay(ym, 31).slice(8);
   const ev = {}, put = (d, k, v) => { const e = ev[d] ??= { in: 0, card: 0, sav: 0, fix: 0, etc: 0 }; e[k] += v; }, add = (d, k, v) => { if (d > today && d <= end && v) put(d, k, v); };   // 예측은 내일부터
@@ -954,6 +1007,7 @@ function cfSim(sc, today, st) {   // 시나리오 sc의 월 생활비로 오늘�
   });
   const savOf = ym => ([...(cf.savings || [])].filter(e => e.from <= ym).sort((a, b) => a.from < b.from ? -1 : 1).pop() || {}).amount || 0;
   for (let ym = cur; ym <= endYm; ym = addM(ym, 1)) { const d = ymDay(ym, cf.payday || 21); add(d, 'in', cf.income || 0); add(d, 'sav', savOf(ym)); add(d, 'fix', cf.fixedCash || 0); }
+  if (cf.otherCash) { const tm = isoOf(dnum(today) + 1); if (tm.slice(0, 7) === cur) add(tm, 'etc', Math.round(cf.otherCash * (+ymDay(cur, 31).slice(8) - +today.slice(8)) / +ymDay(cur, 31).slice(8))); for (let ym = addM(cur, 1); ym <= endYm; ym = addM(ym, 1)) add(ymDay(ym, 1), 'etc', cf.otherCash); }   // 기타 현금: 이번 달은 남은 날 비율만큼 내일, 다음 달부터는 매달 1일
   (cf.lumps || []).forEach(l => { const v = Number(l.amount) || 0; if (v > 0) add(l.date, 'in', v); else add(l.date, 'etc', -v); });
   state.tx.filter(t => t.tx_date > st.date && t.tx_date <= today && t.source === 'bank').forEach(t => put(t.tx_date, t.kind === 'income' ? 'in' : 'etc', t.amount));   // 잔액 기록 뒤 오늘까지의 통장 거래
   let bal = st.v; const pts = [{ d: st.date, v: bal }], M = {};
@@ -984,7 +1038,7 @@ function cfSetupHtml(cf, open) {
     <div class="row2" style="margin-top:10px"><div><label class="f">월 실수령(원)</label><input id="cfInc" inputmode="numeric" value="${cf.income || ''}"></div><div><label class="f">급여일</label><input id="cfDay" inputmode="numeric" value="${cf.payday || 21}"></div>
       <div><label class="f">마이너스통장 기한</label><input id="cfDdl" type="date" value="${esc(cf.deadline || '')}"></div></div>
     <button class="btn sec" data-act="cfSave">가정값 저장</button>
-    <div class="note">필수 현금 ${won(cf.fixedCash || 0)} · 저축 일정은 설정 탭에서 바꿔요</div>
+    <div class="note">필수 현금 ${won(cf.fixedCash || 0)} · 기타 현금 ${won(cf.otherCash || 0)} · 저축 일정은 설정 탭에서 바꿔요</div>
     <div class="secT" style="margin-top:16px">목돈 <small class="note">보너스·환급 등 들어올 돈. 큰 지출은 − 로</small></div>
     <div class="s5"><table>${[...(cf.lumps || [])].map((e, i) => ({ e, i })).sort((a, b) => a.e.date < b.e.date ? -1 : 1).map(({ e, i }) => `<tr><td style="text-align:left">${dd(e.date)} ${esc(e.name || '')}</td><td class="${e.amount < 0 ? 'neg' : 'pos'}">${won(e.amount)}</td><td>${del('cfDelLump', i)}</td></tr>`).join('') || '<tr><td class="note">없음</td></tr>'}</table></div>
     <div class="row2 snap3" style="margin-top:8px"><div><label class="f">날짜</label><input id="cfLDate" type="date"></div><div><label class="f">이름</label><input id="cfLName" placeholder="예: 복지포인트"></div><div><label class="f">금액(원)</label><input id="cfLAmt" inputmode="text" placeholder="예: 1200000"></div></div>
@@ -1000,7 +1054,7 @@ function viewCashflow() {
   let h = `<div class="card"><h2>현금흐름 <small>KB ONE 잔액 예측 · 오늘부터 12개월</small></h2>
     <div class="note" style="margin:0 0 8px">시작 잔액 <b>${won(st.v)}</b> (${st.src} ${st.date.replace(/-/g, '.')})${ago > 10 ? ` <span style="color:var(--warn)">· ${ago}일 전 기록이에요. 분석 탭 '현금 점검'에서 새로 기록하세요</span>` : ''}</div>
     <div class="seg" style="margin-bottom:10px">${CF_SC.map(([k, n]) => `<button type="button" data-act="cfSc" data-v="${k}" class="${k === sel ? 'on' : ''}">${n}</button>`).join('')}</div>
-    <table>${row('월 생활비 <span class="note">카드 몫 + 필수 현금</span>', `<b>${won(r.monthly)}</b><div class="note" style="margin:0">카드 ${won(r.cardM)} + 현금 ${won(cf.fixedCash)}</div>`)}
+    <table>${row('월 생활비 <span class="note">카드 몫 + 필수 현금 + 기타 현금</span>', `<b>${won(r.monthly)}</b><div class="note" style="margin:0">카드 ${won(r.cardM)} + 필수 현금 ${won(cf.fixedCash)} + 기타 현금 ${won(cf.otherCash || 0)}</div>`)}
       ${row('마이너스 졸업 <span class="note">이날부터 계속 0원 이상</span>', r.zero === 'now' ? tag('이미 0 이상', 'ok') : r.zero ? `<b>${ymL(r.zero.slice(0, 7))} ${+r.zero.slice(8)}일</b>` : tag('12개월 안에 안 됨', 'bad'))}
       ${row('결제 후 잔액 <span class="note">이 결제부터 계속 0원 이상</span>', r.stable ? `<b>${ymL(r.stable)} 결제부터</b>` : tag('안 됨', 'bad'))}
       ${cf.deadline ? row(`마이너스통장 기한 <span class="note">${cf.deadline.replace(/-/g, '.')}</span>`, r.ddl == null ? '-' : r.ddl ? tag('지킴', 'ok') : tag('못 지킴', 'bad')) : ''}
@@ -1010,8 +1064,8 @@ function viewCashflow() {
   h += `<div class="card"><h2>잔액 흐름 <small>${scN} 진하게</small></h2>${cfChart(R, sel, st.date, r.end, od)}</div>`;
   h += `<div class="card"><h2>월별 <small>${scN} · 단위 만원</small></h2><div class="s5" style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">월</th><th>수입</th><th>카드값</th><th>저축</th><th>현금</th><th>결제 후</th><th>월말</th></tr>
     ${r.months.map(m => `<tr><td style="text-align:left">${m.ym.slice(5) === '01' || m === r.months[0] ? m.ym.slice(2, 4) + '.' : ''}${+m.ym.slice(5)}월</td><td class="pos">${man(m.in)}</td><td>${man(m.card)}</td><td>${man(m.sav)}</td><td>${man(m.fix + m.etc)}</td><td class="${m.post == null ? '' : nc(m.post)}">${m.post == null ? '-' : man(m.post)}</td><td class="${nc(m.end)}">${man(m.end)}</td></tr>`).join('')}</table></div>
-    <div class="note">결제 후 = 그 달 카드값이 빠진 직후 잔액 (빨강은 마이너스). 현금 = 필수 현금 + 목돈 중 나갈 돈 + 이미 찍힌 통장 출금.</div>
-    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
+    <div class="note">결제 후 = 그 달 카드값이 빠진 직후 잔액 (빨강은 마이너스). 현금 = 필수 현금 + 기타 현금 예산 + 목돈 중 나갈 돈 + 이미 찍힌 통장 출금.</div>
+    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
   view().innerHTML = h + cfSetupHtml(cf, false);
 }
 async function cfPut(c) { const merged = { ...state.settings, cashflow: c }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; render(); }
@@ -1095,9 +1149,9 @@ const handlers = {
   hMore: () => { state.hLimit = (state.hLimit || 200) + 200; renderHistoryBody(); },
   saveSettings: () => run(async () => {
     const n = id => parseInt($(id).value.replace(/\D/g, ''), 10);
-    const s = { monthLimit: n('#sMonth'), cardLimit: n('#sCard'), monthGood: n('#sMonthGood'), cardGood: n('#sCardGood'), overdraftLimit: n('#sOd') };
+    const s = { monthLimit: n('#sMonth'), monthGood: n('#sMonthGood'), overdraftLimit: n('#sOd') };
     if (Object.values(s).some(v => !v && v !== 0)) throw new Error('숫자를 확인하세요'); if (s.overdraftLimit < 0) throw new Error('마이너스 인출 한도는 0 이상이어야 해요');
-    if (s.monthGood > s.monthLimit || s.cardGood > s.cardLimit) throw new Error('양호 기준은 한도보다 작거나 같아야 해요');
+    if (s.monthGood > s.monthLimit) throw new Error('양호 기준은 한도보다 작거나 같아야 해요');
     const merged = { ...state.settings, ...s };
     await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('설정 저장됨');
   }),
@@ -1159,15 +1213,25 @@ const handlers = {
     await cfPut({ ...cfOf(), income: n('#cfInc'), payday: day, deadline: $('#cfDdl').value }); toast('가정값 저장됨');
   }),
   cfSaveFix: () => run(async () => {
-    const v = $('#cfFix').value.replace(/[,\s]/g, '');
+    const v = $('#cfFix').value.replace(/[,\s]/g, ''), o = $('#cfOther').value.replace(/[,\s]/g, '');
     if (!/^\d+$/.test(v)) throw new Error('필수 현금을 숫자로 입력하세요 (0도 됨)');
-    await cfPut({ ...cfOf(), fixedCash: parseInt(v, 10) }); toast('필수 현금 저장됨');
+    if (o && !/^\d+$/.test(o)) throw new Error('기타 현금을 숫자로 입력하세요 (비우면 0)');
+    await cfPut({ ...cfOf(), fixedCash: parseInt(v, 10), otherCash: o ? parseInt(o, 10) : 0 }); toast('저장됨');
   }),
   cfAddSav: () => run(async () => {
-    const from = $('#cfSavFrom').value, v = $('#cfSavAmt').value.replace(/[,\s]/g, '');
+    const from = $('#cfSavFrom').value, vs = ['#cfSavDoyak', '#cfSavIsa', '#cfSavCheong'].map(id => $(id).value.replace(/[,\s]/g, ''));
     if (!/^\d{4}-\d{2}$/.test(from)) throw new Error('시작 월을 입력하세요');
-    if (!/^\d+$/.test(v)) throw new Error('금액을 숫자로 입력하세요 (0도 됨)');
-    const c = cfOf(); await cfPut({ ...c, savings: [...c.savings.filter(e => e.from !== from), { from, amount: parseInt(v, 10) }] }); toast('저축 줄 추가됨');
+    if (vs.some(v => v && !/^\d+$/.test(v))) throw new Error('금액을 숫자로 입력하세요 (비우면 0)');
+    const [doyak, isa, cheong] = vs.map(v => v ? parseInt(v, 10) : 0);
+    const c = cfOf(); await cfPut({ ...c, savings: [...c.savings.filter(e => e.from !== from), { from, doyak, isa, cheong, amount: doyak + isa + cheong }] }); toast('저축 줄 추가됨');
+  }),
+  asSave: () => run(async () => {
+    const ret = Number($('#asRet').value.replace(/[,\s%]/g, '')), de = $('#asDoyakEnd').value, pay = $('#asDoyakPay').value.replace(/[,\s]/g, '');
+    if ($('#asRet').value.trim() === '' || isNaN(ret) || ret < -50 || ret > 50) throw new Error('수익률은 -50~50 사이 숫자로 입력하세요 (예: 5.4)');
+    if (de && !/^\d{4}-\d{2}-\d{2}$/.test(de)) throw new Error('도약 만기일을 확인하세요');
+    if (pay && !/^\d+$/.test(pay)) throw new Error('만기 수령액은 숫자로 입력하세요');
+    const merged = { ...state.settings, assetSc: { ret: ret / 100, doyakEnd: de, doyakPay: pay ? parseInt(pay, 10) : 0 } };
+    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('가정값 저장됨'); render();
   }),
   cfDelSav: el => run(async () => { const c = cfOf(); await cfPut({ ...c, savings: c.savings.filter((e, i) => i !== +el.dataset.i) }); }),
   cfAddLump: () => run(async () => {
