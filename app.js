@@ -999,15 +999,29 @@ function cfSim(sc, today, st, span = 12) {   // 시나리오 sc의 월 생활비
   cards.filter(t => t.tx_date > today).forEach(t => { const m = t.tx_date.slice(0, 7); sched[m] = (sched[m] || 0) + t.amount; });   // 미래 날짜로 들어 있는 할부는 카드 몫 안에서 먼저 씀
   const dailyOf = ym => Math.max(0, cardM - (sched[ym] || 0)) / +ymDay(ym, 31).slice(8);
   const ev = {}, put = (d, k, v) => { const e = ev[d] ??= { in: 0, card: 0, sav: 0, fix: 0, etc: 0 }; e[k] += v; }, add = (d, k, v) => { if (d > today && d <= end && v) put(d, k, v); };   // 예측은 내일부터
+  const tm = isoOf(dnum(today) + 1), PR = S.payRecords || {}, BA = S.bankAuto || [];
   payments(ymDay(endYm, 1)).forEach(p => {   // 카드값 = 이 결제에 기록된 사용액 + 오늘 이후 날마다 예상 사용액
-    if (p.pay <= today || p.pay > end) return;
+    if (p.pay > end) return;
     let v = cards.filter(t => inBill(t, p)).reduce((s, t) => s + t.amount, 0);
+    if (p.pay <= today) {   // 결제일이 지났는데 통장 파일에 카드대금 출금이 아직 없으면 내일 나가는 것으로
+      if (PR[p.ym] || !(st.date <= p.pay || (st.src === '은행 거래내역' && dnum(st.date) - dnum(p.pay) <= 7))) return;
+      const paid = BA.filter(b => b.date >= isoOf(dnum(p.pay) - 1) && b.date <= isoOf(dnum(p.pay) + 7)).reduce((s, b) => s + (Number(b.card) || 0), 0);
+      if (paid < v * 0.9) add(tm, 'card', Math.round(v - paid));
+      return;
+    }
     for (let n = Math.max(dnum(p.start), dnum(today) + 1); n <= dnum(p.end); n++) v += dailyOf(isoOf(n).slice(0, 7));
     add(p.pay, 'card', Math.round(v));
   });
   const savOf = ym => ([...(cf.savings || [])].filter(e => e.from <= ym).sort((a, b) => a.from < b.from ? -1 : 1).pop() || {}).amount || 0;
-  for (let ym = cur; ym <= endYm; ym = addM(ym, 1)) { const d = ymDay(ym, cf.payday || 21); add(d, 'in', cf.income || 0); add(d, 'sav', savOf(ym)); add(d, 'fix', cf.fixedCash || 0); }
-  if (cf.otherCash) { const tm = isoOf(dnum(today) + 1); if (tm.slice(0, 7) === cur) add(tm, 'etc', Math.round(cf.otherCash * (+ymDay(cur, 31).slice(8) - +today.slice(8)) / +ymDay(cur, 31).slice(8))); for (let ym = addM(cur, 1); ym <= endYm; ym = addM(ym, 1)) add(ymDay(ym, 1), 'etc', cf.otherCash); }   // 기타 현금: 이번 달은 남은 날 비율만큼 내일, 다음 달부터는 매달 1일
+  for (let ym = addM(cur, 1); ym <= endYm; ym = addM(ym, 1)) { const d = ymDay(ym, cf.payday || 21); add(d, 'in', cf.income || 0); add(d, 'sav', savOf(ym)); add(d, 'fix', cf.fixedCash || 0); }
+  {   // 이번 달 급여·저축·필수 현금: 급여일 5일 전부터 통장에 이미 찍힌 만큼은 빼고, 급여일이 지났으면 남은 것을 내일로
+    const pd = ymDay(cur, cf.payday || 21), d = pd > today ? pd : tm, w0 = isoOf(dnum(pd) - 5), bk = state.tx.filter(t => t.source === 'bank' && t.tx_date >= w0 && t.tx_date <= today), sum = f => bk.filter(f).reduce((s, t) => s + t.amount, 0);
+    const isSav = c => { const [a, b = ''] = c.split('>'); return (a === '저축/보험' && !/보험/.test(b)) || c.startsWith('이체>ISA') || /청약/.test(c); };
+    if (!bk.some(t => t.kind === 'income' && (t.cls || '').startsWith('수입>급여'))) add(d, 'in', cf.income || 0);
+    add(d, 'sav', Math.max(0, savOf(cur) - sum(t => t.kind === 'expense' && isSav(t.cls || ''))));
+    add(d, 'fix', Math.max(0, (cf.fixedCash || 0) - sum(t => t.kind === 'expense' && /^주거\/통신>(월세|관리비|공과금)/.test(t.cls || ''))));
+  }
+  if (cf.otherCash) { if (tm.slice(0, 7) === cur) add(tm, 'etc', Math.round(cf.otherCash * (+ymDay(cur, 31).slice(8) - +today.slice(8)) / +ymDay(cur, 31).slice(8))); for (let ym = addM(cur, 1); ym <= endYm; ym = addM(ym, 1)) add(ymDay(ym, 1), 'etc', cf.otherCash); }   // 기타 현금: 이번 달은 남은 날 비율만큼 내일, 다음 달부터는 매달 1일
   (cf.lumps || []).forEach(l => { const v = Number(l.amount) || 0; if (v > 0) add(l.date, 'in', v); else add(l.date, 'etc', -v); });
   state.tx.filter(t => t.tx_date > st.date && t.tx_date <= today && t.source === 'bank').forEach(t => put(t.tx_date, t.kind === 'income' ? 'in' : 'etc', t.amount));   // 잔액 기록 뒤 오늘까지의 통장 거래
   let bal = st.v; const pts = [{ d: st.date, v: bal }], M = {};
@@ -1054,7 +1068,7 @@ function viewCashflow() {
   let h = `<div class="card"><h2>현금흐름 <small>KB ONE 잔액 예측 · 오늘부터 12개월</small></h2>
     <div class="note" style="margin:0 0 8px">시작 잔액 <b>${won(st.v)}</b> (${st.src} ${st.date.replace(/-/g, '.')})${ago > 10 ? ` <span style="color:var(--warn)">· ${ago}일 전 기록이에요. 분석 탭 '현금 점검'에서 새로 기록하세요</span>` : ''}</div>
     <div class="seg" style="margin-bottom:10px">${CF_SC.map(([k, n]) => `<button type="button" data-act="cfSc" data-v="${k}" class="${k === sel ? 'on' : ''}">${n}</button>`).join('')}</div>
-    <table>${row('월 생활비 <span class="note">카드 몫 + 필수 현금 + 기타 현금</span>', `<b>${won(r.monthly)}</b><div class="note" style="margin:0">카드 ${won(r.cardM)} + 필수 현금 ${won(cf.fixedCash)} + 기타 현금 ${won(cf.otherCash || 0)}</div>`)}
+    <table>${row(`월 생활비<div class="note" style="margin:0">카드 ${man(r.cardM)}만 + 필수 현금 ${man(cf.fixedCash || 0)}만 + 기타 현금 ${man(cf.otherCash || 0)}만</div>`, `<b>${won(r.monthly)}</b>`)}
       ${row('마이너스 졸업 <span class="note">이날부터 계속 0원 이상</span>', r.zero === 'now' ? tag('이미 0 이상', 'ok') : r.zero ? `<b>${ymL(r.zero.slice(0, 7))} ${+r.zero.slice(8)}일</b>` : tag('12개월 안에 안 됨', 'bad'))}
       ${row('결제 후 잔액 <span class="note">이 결제부터 계속 0원 이상</span>', r.stable ? `<b>${ymL(r.stable)} 결제부터</b>` : tag('안 됨', 'bad'))}
       ${cf.deadline ? row(`마이너스통장 기한 <span class="note">${cf.deadline.replace(/-/g, '.')}</span>`, r.ddl == null ? '-' : r.ddl ? tag('지킴', 'ok') : tag('못 지킴', 'bad')) : ''}
@@ -1065,7 +1079,7 @@ function viewCashflow() {
   h += `<div class="card"><h2>월별 <small>${scN} · 단위 만원</small></h2><div class="s5" style="overflow-x:auto"><table style="font-size:13px;white-space:nowrap"><tr><th style="text-align:left">월</th><th>수입</th><th>카드값</th><th>저축</th><th>현금</th><th>결제 후</th><th>월말</th></tr>
     ${r.months.map(m => `<tr><td style="text-align:left">${m.ym.slice(5) === '01' || m === r.months[0] ? m.ym.slice(2, 4) + '.' : ''}${+m.ym.slice(5)}월</td><td class="pos">${man(m.in)}</td><td>${man(m.card)}</td><td>${man(m.sav)}</td><td>${man(m.fix + m.etc)}</td><td class="${m.post == null ? '' : nc(m.post)}">${m.post == null ? '-' : man(m.post)}</td><td class="${nc(m.end)}">${man(m.end)}</td></tr>`).join('')}</table></div>
     <div class="note">결제 후 = 그 달 카드값이 빠진 직후 잔액 (빨강은 마이너스). 현금 = 필수 현금 + 기타 현금 예산 + 목돈 중 나갈 돈 + 이미 찍힌 통장 출금.</div>
-    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
+    <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 급여일·결제일이 지났는데 통장 파일에 아직 안 찍힌 급여·카드값·저축·필수 현금(월세·관리비·공과금 중 남은 몫)은 내일 들어오고 나가는 것으로 계산해요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자·자동차보험은 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
   view().innerHTML = h + cfSetupHtml(cf, false);
 }
 async function cfPut(c) { const merged = { ...state.settings, cashflow: c }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; render(); }
@@ -1370,10 +1384,10 @@ function parseBank(aoa, hi, fname) {
   }
   return { type: 'bank', fname, items };
 }
-function bankDailyBals(files) {   // 은행 거래내역 → 날짜별 마지막 거래 후 잔액 [{ date, balance }]
-  const items = files.flatMap(f => f.items).filter(it => it.bal != null && !isNaN(it.bal)).sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0), m = {};
-  for (const it of items) m[it.date] = it.bal;
-  return Object.entries(m).map(([date, balance]) => ({ date, balance }));
+function bankDailyBals(files) {   // 은행 거래내역 → 날짜별 마지막 거래 후 잔액 + 그날 카드대금 출금 합계 [{ date, balance, card }]
+  const seen = new Set(), items = files.flatMap(f => f.items).filter(it => it.bal != null && !isNaN(it.bal)).filter(it => { const k = [it.ts, it.out, it.inn, it.bal].join('|'); if (seen.has(k)) return false; seen.add(k); return true; }).sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0), m = {}, c = {};
+  for (const it of items) { m[it.date] = it.bal; if (it.out > 0 && CARD_PAT.test(it.label)) c[it.date] = (c[it.date] || 0) + it.out; }
+  return Object.entries(m).map(([date, balance]) => ({ date, balance, card: c[date] || 0 }));
 }
 function payRecordsFromBank(files) {   // 은행 거래내역 → 지난 카드 결제 확정 기록 { ym: { ym, bill, bal, balDate, src } }
   const seen = new Set(), items = [], src = {};
