@@ -417,13 +417,13 @@ function viewAnalysis() {
     if (bs) bal = { date: bs.date, v: Number(bs.balance), src: `통장 잔액 기록 ${dd(bs.date)}`, manual: true };
     else if (ba) bal = { date: ba.date, v: Number(ba.balance), src: `은행 거래내역 ${dd(ba.date)}` };
     if (!bs && state.asset) { const M = aMonths(), L = M[M.length - 1]; if (L && L.date != null) { const ad = aToDate(L.date).toISOString().slice(0, 10); if (inWin(ad) && (!bal || ad > bal.date)) bal = { date: ad, v: (L.debt < 0 ? L.debt : (L.cash || 0)), src: `자산 시트 ${dd(ad)} 기준` }; } }
-    const cf = cfOf(), flow = { days: [], inc: 0, fix: 0, sav: 0, lump: 0, lumpOut: 0, oth: 0, out: 0, got: 0, paid: 0, due: false, items: [], from: '' };   // 시점 방식: 잔액 기록일 ~ 결제일 사이(양쪽 제외)의 급여일·목돈만 반영
+    const cf = cfOf(), flow = { days: [], inc: 0, fix: 0, sav: 0, lump: 0, lumpOut: 0, oth: 0, out: 0, got: 0, paid: 0, due: false, items: [], from: '', nx: null };   // 시점 방식: 잔액 기록일 ~ 결제일 사이(양쪽 제외)의 급여일·목돈만 반영
     if (bal) {
       let lumpFrom = bal.date;
       if (p.pay > today) {   // 다가올 결제: 현금흐름 탭과 같은 기준으로 아직 안 나간 필수 현금·저축·기타 현금까지 미리 뺌
         const due = cfDue(today, bal.date), [r1, r2] = due.ev, sumOf = k => due.after.filter(t => t.kind === k).reduce((s, t) => s + t.amount, 0);
         flow.due = true; flow.paid = r1.paid; flow.items = r1.items; flow.from = due.last; if (bal.date < due.last) flow.days.push(due.last);
-        [r1, r2].forEach(e => { if (e === r2 && e.d >= p.pay) return; if (e === r2) flow.days.push(e.d); flow.inc += e.in; flow.sav += e.sav; flow.fix += e.fix; });
+        [r1, r2].forEach(e => { if (e === r2 && e.d >= p.pay) return; if (e === r2) { flow.days.push(e.d); flow.nx = e; } flow.inc += e.in; flow.sav += e.sav; flow.fix += e.fix; });
         cfOther(today, isoOf(dnum(p.pay) - 1)).forEach(([, v]) => { flow.oth += v; });
         flow.out = sumOf('expense'); flow.got = sumOf('income');
         if (due.after.some(t => t.source === 'bank')) lumpFrom = today;   // 잔액 뒤의 통장 거래가 있으면 지난 목돈은 그 안에 이미 있음
@@ -442,9 +442,17 @@ function viewAnalysis() {
     const verdict = after >= 0 ? tag(pre + '적절' + lbl, 'ok') : after >= -od ? tag(pre + '위험' + lbl, 'warn') : tag(pre + '파산' + lbl, 'bad');
     const used = bill + flow.fix + flow.sav + flow.lumpOut + flow.oth + flow.out, limit = avail + flow.inc + flow.lump + flow.got, mLim = limit > 0 ? limit : (used > 0 ? used / 2 : 0);   // 인출 가능액이 0 이하이면 막대를 '초과'로 가득 채움
     const fr = (sg, nm, v, nt) => v ? `<tr><td>${sg} ${nm}${nt ? ` <span class="note">${nt}</span>` : ''}</td><td><b>${won(v)}</b></td></tr>` : '';
+    // 지출 예정: 청구 예정액 ~ 현금 지출을 한 줄로 묶고, 누르면 세부 내역 (필수 현금 항목은 그 아래에 한 줄씩)
+    const plan = bill + flow.fix + flow.oth + flow.sav + flow.out, fxNote = flow.items.length ? `${mdOf(flow.from)}${flow.nx ? ' · ' + mdOf(flow.nx.d) : ''} 급여일 몫` : flow.due ? `앞으로 나갈 몫${flow.paid ? ` · 이미 낸 ${won(flow.paid)} 제외` : ''}` : fd;
+    const dr = (nm, v, nt) => `<tr><td style="padding-left:20px">${nm}${nt ? ` <span class="note">${nt}</span>` : ''}</td><td>${won(v)}</td></tr>`;
+    const ir = (ok, nm, tx) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;color:var(${ok ? '--sub' : '--text'})"><span><span style="display:inline-block;width:18px;color:var(${ok ? '--ok' : '--sub'})">${ok ? '✓' : '○'}</span>${nm}</span><span style="white-space:nowrap">${tx}</span></div>`;
+    const fxRows = flow.items.length ? `<tr><td colspan="2" style="text-align:left;padding:4px 6px 8px 32px;font-size:13px">${flow.items.map(e => { const ok = e.k >= e.n; return ir(ok, `${esc(e.cls.split('>')[1] || e.cls)}${!ok && e.n > 1 ? ` (${e.k}/${e.n}번 냄)` : ''}`, ok ? `완료 · ${won(e.paid)} 냄` : `<b>${won(e.left)}</b> 남음`); }).join('')}${flow.nx && flow.nx.fix ? ir(false, `다음 급여일(${mdOf(flow.nx.d)}) 몫`, `<b>${won(flow.nx.fix)}</b>`) : ''}</td></tr>` : '';
+    const planRows = plan === bill && !flow.items.length ? `<tr><td>청구 예정액${lbl}</td><td><b>${won(bill)}</b></td></tr>`
+      : `<tr data-act="cashOpen" role="button" aria-expanded="${!!state.cashOpen}" style="cursor:pointer"><td>− 지출 예정${lbl} <span style="font-size:12px;color:var(--accent);white-space:nowrap">세부 내역 ${state.cashOpen ? '▾' : '▸'}</span></td><td><b>${won(plan)}</b></td></tr>`
+      + (state.cashOpen ? dr('카드 청구 예정액', bill) + (flow.fix || flow.items.length ? dr('필수 현금', flow.fix, fxNote) + fxRows : '') + (flow.oth ? dr('기타 현금 예산', flow.oth) : '') + (flow.sav ? dr('저축', flow.sav, flow.due ? '' : fd) : '') + (flow.out ? dr('현금 지출', flow.out, '잔액 기록 뒤') : '') : '');
     cashRows = `${meter(used !== bill || limit !== avail ? '청구·나갈 돈 / 인출 가능액 + 들어올 돈' : '청구 예정액 / 인출 가능액', used, mLim, `<b>${won(used)}</b> / ${won(limit)} ${verdict}`, after >= 0 ? '' : after >= -od ? 'mid' : 'over')}
-      <table><tr><td>청구 예정액${lbl}</td><td><b>${won(bill)}</b></td></tr>
-      ${fr('−', '필수 현금', flow.fix, flow.due ? `앞으로 나갈 몫${flow.paid ? ` · 이미 낸 ${won(flow.paid)} 제외` : ''}` : fd)}${fr('−', '기타 현금 예산', flow.oth)}${fr('−', '저축', flow.sav, flow.due ? '' : fd)}${fr('−', '현금 지출', flow.out, '잔액 기록 뒤')}${fr('+', '들어온 돈', flow.got, '잔액 기록 뒤')}${fr('+', '월급', flow.inc, fd)}${fr('+', '목돈', flow.lump)}${fr('−', '큰 지출(목돈)', flow.lumpOut)}
+      <table>${planRows}
+      ${fr('+', '들어온 돈', flow.got, '잔액 기록 뒤')}${fr('+', '월급', flow.inc, fd)}${fr('+', '목돈', flow.lump)}${fr('−', '큰 지출(목돈)', flow.lumpOut)}
       <tr><td>통장 잔액 <span class="note">${bal.src}</span></td><td><b>${won(bal.v)}</b></td></tr>
       <tr><td>통장 인출 가능액 <span class="note">잔액 + 마이너스 한도 ${won(od)}</span></td><td><b>${won(avail)}</b></td></tr>
       <tr><td>인출 후 통장 잔액(예상)</td><td><b class="${after < 0 ? 'neg' : ''}">${won(after)}</b></td></tr>
@@ -475,7 +483,7 @@ function viewAnalysis() {
     ${est != null ? `<div class="note" style="margin:0 0 8px">지금까지 ${won(bill0)} · 이 속도면 약 ${won(est)} (${el}/${ptotal}일 경과) <span class="tip" tabindex="0" role="button" aria-label="예상 계산 설명">ⓘ<span class="tipbox">참고용 예상이에요. 할부·아직 오지 않은 날짜의 결제·${won(BIG_SPEND)} 이상 큰 지출(${won(fix)})은 그대로 더하고, 나머지 일반 사용(${won(reg)})만 지난 ${el}일 속도로 ${ptotal}일치로 늘려 계산해요. 청구 예정액은 지금까지 실제 카드 사용액이에요.</span></span></div>` : ''}
     ${cashRows}
     ${mvNote}
-    ${has21 ? '<div class="note">결제일에 급여도 들어와요 (판정은 급여 전 잔액 기준)</div>' : ''}${flow.items.length ? `<div class="note">필수 현금 (${mdOf(flow.from)} 급여일 몫): ${flow.items.map(e => `${esc(e.cls.split('>')[1] || e.cls)} ${e.k >= e.n ? '완료' : `${e.n > 1 || e.k ? `${e.k}/${e.n}번 ` : ''}${won(e.left)} 남음`}`).join(' · ')}</div>` : ''}${flow.due ? '<div class="note">아직 안 낸 필수 현금·저축·기타 현금 예산을 미리 뺐어요. 실제로 내서 통장 파일이나 직접 입력(현금)으로 들어오면 그 금액으로 바뀌어요.</div>' : flow.days.length ? `<div class="note">잔액 기록일과 결제일 사이 ${fd} 급여일의 월급·필수 현금·저축(설정 탭 값)을 반영했어요</div>` : ''}
+    ${has21 ? '<div class="note">결제일에 급여도 들어와요 (판정은 급여 전 잔액 기준)</div>' : ''}${flow.due ? '<div class="note">아직 안 낸 필수 현금·저축·기타 현금 예산을 미리 뺐어요. 실제로 내서 통장 파일이나 직접 입력(현금)으로 들어오면 그 금액으로 바뀌어요.</div>' : flow.days.length ? `<div class="note">잔액 기록일과 결제일 사이 ${fd} 급여일의 월급·필수 현금·저축(설정 탭 값)을 반영했어요</div>` : ''}
     ${pastHtml}
     <div class="row2 snapRow" style="margin-top:12px"><div><label class="f">확인한 날짜</label><input id="bkDate" type="date" value="${today}"></div><div><label class="f">통장 잔액(원)</label><input id="bkBal" inputmode="text" placeholder="예: -1416257"></div></div>
     <div class="row2" style="margin-top:8px"><button class="btn sec" data-act="saveBankSnap" style="margin:0">잔액 기록</button>${bal && bal.manual ? `<button class="btn sec" data-act="useBankAuto" data-from="${prev ? prev.pay : ''}" data-to="${pc.pay}" style="margin:0" ${hasAuto || state.asset ? '' : 'disabled title="이 기간의 은행 거래내역이 없어요"'}>통장 기록으로 변경</button>` : ''}</div></div>`;
@@ -1248,6 +1256,7 @@ const handlers = {
     const merged = { ...state.settings, payDays: cur.slice(0, -1) };
     await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; state.pSel = null; toast('마지막 변경을 지웠어요'); render();
   }),
+  cashOpen: () => { state.cashOpen = !state.cashOpen; viewAnalysis(); },   // 현금 점검 '지출 예정' 세부 내역 열기/닫기
   ppTab: el => { state.ppTab = el.dataset.v; viewAnalysis(); },
   cfSc: el => { state.cfSc = el.dataset.v; render(); },   // 현금흐름 시나리오 선택
   cfSave: () => run(async () => {
