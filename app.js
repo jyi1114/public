@@ -40,7 +40,7 @@ const catKeys = () => [...new Set([...Object.keys(CAT_TREE), ...Object.keys(catT
 const rememberSub = async row => {   // 직접 입력한 새 소분류를 설정의 분류 목록(catTree)에 추가
   const cls = row.kind === 'expense' ? row.cls || '' : '', i = cls.indexOf('>'); if (i < 0) return;
   const c = cls.slice(0, i), s = cls.slice(i + 1).split('>')[0], list = catTreeOf()[c] || []; if (!s || s === defSub(c) || list.includes(s)) return;
-  const merged = { ...state.settings, catTree: { ...catTreeOf(), [c]: [...list, s] } }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged };
+  await stPut(() => ({ catTree: { ...catTreeOf(), [c]: [...new Set([...(catTreeOf()[c] || []), s])] } }));
 };   // 대분류 순서는 항상 CAT_TREE 순서 (저장소 jsonb는 키 순서를 바꿈)
 const normCls = cls => { if (!cls) return ''; const s = String(cls).replace(/\s*>\s*/g, '>').trim(), i = s.indexOf('>'), head = i < 0 ? s : s.slice(0, i); return head in CAT_ALIAS ? CAT_ALIAS[head] + (i < 0 ? '' : s.slice(i)) : s; };
 const INCOME_CATS =['급여', '상여', '부수입', '이자/배당', '환급', '캐시백', '상품권할인', '사업소득', '예금', '적금', '펀드', '보험', '투자', '기타수입'];
@@ -63,6 +63,7 @@ function makeMock() {
     async importTx(rows) { let n = 0; const keys = new Set(mem.tx.map(t => t.import_key).filter(Boolean)); for (const r of rows) { if (r.import_key && keys.has(r.import_key)) continue; keys.add(r.import_key); mem.tx.push({ ...r, id: crypto.randomUUID(), created_at: new Date().toISOString() }); n++; } return n; },
     async setRules(list) { list.forEach(r => { const i = mem.rules.findIndex(x => x.key === r.key); if (i >= 0) mem.rules[i] = { key: r.key, nature: r.nature }; else mem.rules.push({ key: r.key, nature: r.nature }); }); },
     async delRule(key) { mem.rules = mem.rules.filter(r => r.key !== key); },
+    async loadSettings() { return mem.settings; },
     async saveSettings(data) { mem.settings = { ...data }; }
   };
 }
@@ -72,6 +73,7 @@ function makeSupabase() {
   const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storage: window.localStorage } });
   const uid = () => state.user.id;
   const ck = ({ error, data }) => { if (error) throw new Error(error.message); return data; };
+  const loadSettings = async () => { const s = ck(await sb.from('settings').select('data').maybeSingle()); return s ? s.data : null; };
   return {
     async getSession() { const { data } = await sb.auth.getSession(); return data.session; },
     onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => cb(s)); },
@@ -84,13 +86,13 @@ function makeSupabase() {
         tx = tx.concat(rows); if (rows.length < 1000) break; from += 1000;
       }
       const rules = ck(await sb.from('rules').select('key,nature'));
-      const s = ck(await sb.from('settings').select('data').maybeSingle());
+      const settings = await loadSettings();
       let asset = null, assetErr = '';
       try {
         const a = await sb.from('asset_snapshots').select('file_name,uploaded_at,sheets').order('uploaded_at', { ascending: false }).limit(1).maybeSingle();
         if (a.error) assetErr = a.error.message; else asset = a.data || null;
       } catch (e) { assetErr = String((e && e.message) || e); }
-      return { tx, rules, settings: s ? s.data : null, asset, assetErr };
+      return { tx, rules, settings, asset, assetErr };
     },
     async saveAsset({ file_name, sheets }) { return ck(await sb.from('asset_snapshots').insert({ user_id: uid(), file_name, sheets }).select('file_name,uploaded_at,sheets').single()); },
     async addTx(r) { return ck(await sb.from('transactions').insert({ ...r, user_id: uid() }).select().single()); },
@@ -107,10 +109,16 @@ function makeSupabase() {
     },
     async setRules(list) { ck(await sb.from('rules').upsert(list.map(r => ({ user_id: uid(), key: r.key, nature: r.nature })), { onConflict: 'user_id,key' })); },
     async delRule(key) { ck(await sb.from('rules').delete().eq('key', key)); },
+    loadSettings,
     async saveSettings(data) { ck(await sb.from('settings').upsert({ user_id: uid(), data }, { onConflict: 'user_id' })); }
   };
 }
 let backend;
+async function stPut(f) {   // 설정 저장: 저장 직전에 최신 설정을 다시 읽고 f()가 돌려준 항목만 바꿈 (다른 기기에서 바꾼 설정을 지우지 않게). f 안에서 읽는 state.settings는 최신 값
+  const cur = await backend.loadSettings(); if (cur) state.settings = { ...DEFAULT_SETTINGS, ...cur };
+  const merged = { ...state.settings, ...f() }; await backend.saveSettings(merged); state.settings = merged;
+}
+const changedOf = (o, base) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== base[k]));   // 화면에 있던 값(base)과 달라진 항목만
 
 // ---------- classification ----------
 const catOf = t => { const c = t.cls || ''; return c.includes('>') ? c.split('>')[0] : (c || '미분류'); };
@@ -1119,8 +1127,8 @@ function viewCashflow() {
     <div class="note">계산 방법: 카드값 = 그 결제에 이미 기록된 카드 사용액(할부 포함) + 내일부터 날마다 (카드 몫 − 그 달 할부) ÷ 그 달 일수 (카드 몫 = 생활비 − 필수 현금 − 기타 현금 예산). 기타 현금 예산은 매달 1일에 나가는 것으로 계산해요. 급여·저축·필수 현금은 급여일에, 목돈은 적은 날짜에 들어오고 나가요. 급여일·결제일이 지났는데 통장 파일에 아직 안 찍힌 급여·카드값·저축·필수 현금(월세·관리비·공과금·보험 중 남은 몫)은 내일 들어오고 나가는 것으로 계산해요. 직접 입력한 현금 지출은 시작 잔액 날짜 다음 날부터 바로 빼요. 카드값은 결제일 그대로(주말 미반영), 마이너스통장 이자는 빠져 있어요. 월말 잔액은 CMA로 옮긴 돈까지 합친 현금이에요.</div></div>`;
   view().innerHTML = h + cfSetupHtml(cf, false);
 }
-const fxPut = l => cfPut({ ...cfOf(), fixedItems: l, fixedCash: l.reduce((s, e) => s + e.amount, 0) });   // 필수 현금 항목 저장 (총액은 자동 합계)
-async function cfPut(c) { const merged = { ...state.settings, cashflow: c }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; render(); }
+const fxPut = f => cfPut(() => { const l = f(cfItems()); return { fixedItems: l, fixedCash: l.reduce((s, e) => s + e.amount, 0) }; });   // 필수 현금 항목 저장 (총액은 자동 합계)
+async function cfPut(f) { await stPut(() => ({ cashflow: { ...cfOf(), ...f(cfOf()) } })); render(); }   // 월급·필수 현금·저축·목돈 중 f가 돌려준 것만 바꿈
 
 // 세로로 긴 목록(.s5): 5줄까지만 보이고 나머지는 스크롤. 다시 그려질 때·화면 크기가 바뀔 때·<details>를 열 때 높이를 다시 맞춤
 function fit5() {
@@ -1167,14 +1175,14 @@ const handlers = {
   update: el => run(async () => {
     const row = readForm('m_'), i = state.tx.findIndex(x => x.id === el.dataset.id);
     state.tx[i] = await backend.updateTx(el.dataset.id, row); await rememberSub(row);
-    const bsel = document.querySelector('#m_bill'), bv = row.pay === 'card' && bsel ? bsel.value : '', BM0 = state.settings.billMoves || {};
-    if ((BM0[el.dataset.id] || '') !== bv) { const billMoves = { ...BM0 }; if (bv) billMoves[el.dataset.id] = bv; else delete billMoves[el.dataset.id]; const merged = { ...state.settings, billMoves }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; }
+    const bsel = document.querySelector('#m_bill'), bv = row.pay === 'card' && bsel ? bsel.value : '';
+    if (((state.settings.billMoves || {})[el.dataset.id] || '') !== bv) await stPut(() => { const billMoves = { ...state.settings.billMoves }; if (bv) billMoves[el.dataset.id] = bv; else delete billMoves[el.dataset.id]; return { billMoves }; });
     prep(); closeModal(); toast('수정됨'); render();
   }),
   remove: el => run(async () => {
     if (!confirm('이 내역을 삭제할까요?')) return;
     await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => x.id !== el.dataset.id);
-    if ((state.settings.billMoves || {})[el.dataset.id]) { const billMoves = { ...state.settings.billMoves }; delete billMoves[el.dataset.id]; const merged = { ...state.settings, billMoves }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; }
+    if ((state.settings.billMoves || {})[el.dataset.id]) await stPut(() => { const billMoves = { ...state.settings.billMoves }; delete billMoves[el.dataset.id]; return { billMoves }; });
     prep(); closeModal(); toast('삭제됨'); render();
   }),
   dupOnly: () => { state.hDupOnly = !state.hDupOnly; state.hLimit = 200; renderHistoryBody(); },
@@ -1196,7 +1204,7 @@ const handlers = {
       <button class="btn" data-act="dupOk" data-ids="${group.map(x => x.id).join(',')}">중복 아님 (다시 안 띄우기)</button><button class="btn sec" data-act="closeModal">닫기</button>`);
   },
   dupDel: el => run(async () => { if (!confirm('이 내역을 삭제할까요?')) return; await backend.deleteTx(el.dataset.id); state.tx = state.tx.filter(x => String(x.id) !== el.dataset.id); prep(); closeModal(); toast('삭제됨'); render(); }),
-  dupOk: el => run(async () => { const ids = el.dataset.ids.split(','), g = state.tx.filter(x => ids.includes(String(x.id))), add = []; for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) add.push(dupKey(g[i], g[j])); const dupOk = [...new Set([...(state.settings.dupOk || []), ...add])].slice(-500), merged = { ...state.settings, dupOk }; await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; prep(); closeModal(); toast('중복 아님으로 표시했어요'); render(); }),
+  dupOk: el => run(async () => { const ids = el.dataset.ids.split(','), g = state.tx.filter(x => ids.includes(String(x.id))), add = []; for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) add.push(dupKey(g[i], g[j])); await stPut(() => ({ dupOk: [...new Set([...(state.settings.dupOk || []), ...add])].slice(-500) })); prep(); closeModal(); toast('중복 아님으로 표시했어요'); render(); }),
   closeModal: () => closeModal(),
   hMore: () => { state.hLimit = (state.hLimit || 200) + 200; renderHistoryBody(); },
   saveSettings: () => run(async () => {
@@ -1204,39 +1212,32 @@ const handlers = {
     const s = { monthLimit: n('#sMonth'), monthGood: n('#sMonthGood'), overdraftLimit: n('#sOd') };
     if (Object.values(s).some(v => !v && v !== 0)) throw new Error('숫자를 확인하세요'); if (s.overdraftLimit < 0) throw new Error('마이너스 인출 한도는 0 이상이어야 해요');
     if (s.monthGood > s.monthLimit) throw new Error('양호 기준은 한도보다 작거나 같아야 해요');
-    const merged = { ...state.settings, ...s };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('설정 저장됨');
+    const ch = changedOf(s, state.settings); await stPut(() => ch); toast('설정 저장됨'); render();
   }),
   addCatLimit: () => run(async () => {
     const key = $('#clKey').value, amount = parseInt($('#clAmt').value.replace(/\D/g, ''), 10), unit = $('#clUnit').value === 'y' ? 'y' : 'm';
     if (!key) throw new Error('분류를 선택하세요'); if (!(amount > 0)) throw new Error('금액을 확인하세요');
-    const catLimits = [...catLimitsOf().filter(e => e.key !== key), { key, amount, unit }];
-    const merged = { ...state.settings, catLimits };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('한도 저장됨'); render();
+    await stPut(() => ({ catLimits: [...catLimitsOf().filter(e => e.key !== key), { key, amount, unit }] })); toast('한도 저장됨'); render();
   }),
   editCatLimit: el => { state.clEdit = el.dataset.key || null; render(); },
   saveCatLimit: el => run(async () => {
     const key = el.dataset.key, amount = parseInt($('#clEdAmt').value.replace(/\D/g, ''), 10), unit = $('#clEdUnit').value === 'y' ? 'y' : 'm';
     if (!(amount > 0)) throw new Error('금액을 확인하세요');
-    const catLimits = catLimitsOf().map(e => e.key === key ? { key, amount, unit } : e), merged = { ...state.settings, catLimits };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; state.clEdit = null; toast('한도 수정됨'); render();
+    await stPut(() => ({ catLimits: catLimitsOf().map(e => e.key === key ? { key, amount, unit } : e) })); state.clEdit = null; toast('한도 수정됨'); render();
   }),
   delCatLimit: el => run(async () => {
-    const catLimits = catLimitsOf().filter(e => e.key !== el.dataset.key), merged = { ...state.settings, catLimits };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('한도 삭제됨'); render();
+    await stPut(() => ({ catLimits: catLimitsOf().filter(e => e.key !== el.dataset.key) })); toast('한도 삭제됨'); render();
   }),
   addSub: el => run(async () => {
     const c = el.dataset.c, name = $('#ctNew-' + el.dataset.i).value.trim();
     if (!name || name.includes('>') || name === defSub(c) || subsOf(c).includes(name)) { toast('이미 있거나 쓸 수 없는 이름이에요'); return; }
-    const tree = { ...catTreeOf(), [c]: [...(catTreeOf()[c] || []), name] }, merged = { ...state.settings, catTree: tree };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; state.ctOpen = c; toast('소분류 추가됨'); render();
+    await stPut(() => ({ catTree: { ...catTreeOf(), [c]: [...new Set([...(catTreeOf()[c] || []), name])] } })); state.ctOpen = c; toast('소분류 추가됨'); render();
   }),
   delSub: el => run(async () => {
     const c = el.dataset.c, s = el.dataset.s, rows = state.tx.filter(t => t.kind === 'expense' && catOf(t) === c && subOf(t) === s);
     if (rows.length && !confirm(`${c} › ${s} 내역 ${rows.length}건이 '${defSub(c)}'(으)로 바뀌어요. 삭제할까요?`)) return;
     for (const r of rows) { const u = await backend.updateTx(r.id, { cls: c + '>' + defSub(c) }); const i = state.tx.findIndex(x => x.id === r.id); if (i >= 0) state.tx[i] = u; }
-    const tree = { ...catTreeOf(), [c]: (catTreeOf()[c] || []).filter(x => x !== s) }, merged = { ...state.settings, catTree: tree };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged };
+    await stPut(() => ({ catTree: { ...catTreeOf(), [c]: (catTreeOf()[c] || []).filter(x => x !== s) } }));
     prep(); state.ctOpen = c; toast(rows.length ? `삭제됨 · ${rows.length}건 변경` : '삭제됨'); render();
   }),
   ctAll: () => { state.ctAll = !state.ctAll; state.ctOpen = null; viewSettings(); },   // 설정 '분류 관리' 모두 열기/닫기
@@ -1244,17 +1245,14 @@ const handlers = {
   mdAll: el => { const o = state.mdOpen ??= {}, cats = [...$('#mDetail').querySelectorAll('[data-act="mdToggle"]')].map(b => b.dataset.v), all = cats.every(c => o[c]); cats.forEach(c => o[c] = !all); viewAnalysis(); },
   catSel: el => { const v = el.dataset.v; state.catSel = v.includes('>') && state.catSel === v ? v.split('>')[0] : v; state.mdOpen = { [v.split('>')[0]]: true }; viewAnalysis(); },   // 선택된 소분류 칩을 다시 누르면 해제(부모 대분류로). 월 상세는 그 대분류의 소분류만 펼침(차트 막대와 같음), 화면 이동 없음
   addPayDay: () => run(async () => {
-    const day = parseInt($('#pdDay').value, 10), from = $('#pdFrom').value, cur = payDaysOf();
+    const day = parseInt($('#pdDay').value, 10), from = $('#pdFrom').value;
     if (!PAY_DAYS_OK.includes(day)) throw new Error('하나카드 결제일 표에 있는 날짜만 고를 수 있어요');
     if (!/^\d{4}-\d{2}$/.test(from)) throw new Error('결제월을 입력하세요');
-    const payDays = [...cur.filter(e => e.from !== from), { from, day }].sort((a, b) => a.from < b.from ? -1 : 1);
-    const merged = { ...state.settings, payDays };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; state.pSel = null; toast('결제일 변경 추가됨'); render();
+    await stPut(() => ({ payDays: [...payDaysOf().filter(e => e.from !== from), { from, day }].sort((a, b) => a.from < b.from ? -1 : 1) })); state.pSel = null; toast('결제일 변경 추가됨'); render();
   }),
   delPayDay: () => run(async () => {
     const cur = payDaysOf(); if (cur.length < 2) throw new Error('지울 변경 내역이 없어요');
-    const merged = { ...state.settings, payDays: cur.slice(0, -1) };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; state.pSel = null; toast('마지막 변경을 지웠어요'); render();
+    const lastFrom = cur[cur.length - 1].from; await stPut(() => ({ payDays: payDaysOf().filter(e => e.from !== lastFrom) })); state.pSel = null; toast('마지막 변경을 지웠어요'); render();
   }),
   cashOpen: () => { state.cashOpen = !state.cashOpen; viewAnalysis(); },   // 현금 점검 '지출 예정' 세부 내역 열기/닫기
   ppTab: el => { state.ppTab = el.dataset.v; viewAnalysis(); },
@@ -1263,76 +1261,69 @@ const handlers = {
     const n = id => parseInt($(id).value.replace(/\D/g, ''), 10) || 0, day = n('#cfDay');
     if (!n('#cfInc')) throw new Error('월 실수령을 입력하세요');
     if (day < 1 || day > 31) throw new Error('급여일은 1~31 사이로 입력하세요');
-    await cfPut({ ...cfOf(), income: n('#cfInc'), payday: day, deadline: $('#cfDdl').value }); toast('가정값 저장됨');
+    const ch = changedOf({ income: n('#cfInc'), payday: day, deadline: $('#cfDdl').value }, cfOf()); await cfPut(() => ch); toast('가정값 저장됨');
   }),
   cfSaveFix: () => run(async () => {
     const o = $('#cfOther').value.replace(/[,\s]/g, '');
     if (o && !/^\d+$/.test(o)) throw new Error('기타 현금을 숫자로 입력하세요 (비우면 0)');
-    await cfPut({ ...cfOf(), otherCash: o ? parseInt(o, 10) : 0 }); toast('저장됨');
+    await cfPut(() => ({ otherCash: o ? parseInt(o, 10) : 0 })); toast('저장됨');
   }),
   fxAdd: () => run(async () => {
-    const cls = $('#fxKey').value, a = $('#fxAmt').value.replace(/[,\s]/g, ''), n = $('#fxN').value.trim(), l = cfItems();
+    const cls = $('#fxKey').value, a = $('#fxAmt').value.replace(/[,\s]/g, ''), n = $('#fxN').value.trim();
     if (!cls) throw new Error('항목을 선택하세요');
     if (!/^\d+$/.test(a) || !+a) throw new Error('예상 금액을 숫자로 입력하세요');
     if (!/^[1-9]\d?$/.test(n)) throw new Error('횟수는 1 이상 숫자로 입력하세요');
-    const e = { cls, amount: +a, n: +n }; await fxPut(l.some(x => x.cls === cls) ? l.map(x => x.cls === cls ? e : x) : [...l, e]); toast('항목 저장됨');
+    const e = { cls, amount: +a, n: +n }; await fxPut(l => l.some(x => x.cls === cls) ? l.map(x => x.cls === cls ? e : x) : [...l, e]); toast('항목 저장됨');
   }),
   fxEdit: el => { const e = cfItems()[+el.dataset.i]; $('#fxKey').value = e.cls; $('#fxAmt').value = e.amount; $('#fxN').value = e.n; $('#fxAmt').focus(); },
-  fxDel: el => run(async () => { await fxPut(cfItems().filter((e, i) => i !== +el.dataset.i)); toast('항목 삭제됨'); }),
+  fxDel: el => run(async () => { const { cls } = cfItems()[+el.dataset.i]; await fxPut(l => l.filter(e => e.cls !== cls)); toast('항목 삭제됨'); }),
   cfAddSav: () => run(async () => {
     const from = $('#cfSavFrom').value, vs = ['#cfSavDoyak', '#cfSavIsa', '#cfSavCheong'].map(id => $(id).value.replace(/[,\s]/g, ''));
     if (!/^\d{4}-\d{2}$/.test(from)) throw new Error('시작 월을 입력하세요');
     if (vs.some(v => v && !/^\d+$/.test(v))) throw new Error('금액을 숫자로 입력하세요 (비우면 0)');
     const [doyak, isa, cheong] = vs.map(v => v ? parseInt(v, 10) : 0);
-    const c = cfOf(); await cfPut({ ...c, savings: [...c.savings.filter(e => e.from !== from), { from, doyak, isa, cheong, amount: doyak + isa + cheong }] }); toast('저축 줄 추가됨');
+    await cfPut(c => ({ savings: [...c.savings.filter(e => e.from !== from), { from, doyak, isa, cheong, amount: doyak + isa + cheong }] })); toast('저축 줄 추가됨');
   }),
   asSave: () => run(async () => {
     const ret = Number($('#asRet').value.replace(/[,\s%]/g, '')), de = $('#asDoyakEnd').value, pay = $('#asDoyakPay').value.replace(/[,\s]/g, '');
     if ($('#asRet').value.trim() === '' || isNaN(ret) || ret < -50 || ret > 50) throw new Error('수익률은 -50~50 사이 숫자로 입력하세요 (예: 5.4)');
     if (de && !/^\d{4}-\d{2}-\d{2}$/.test(de)) throw new Error('도약 만기일을 확인하세요');
     if (pay && !/^\d+$/.test(pay)) throw new Error('만기 수령액은 숫자로 입력하세요');
-    const merged = { ...state.settings, assetSc: { ret: ret / 100, doyakEnd: de, doyakPay: pay ? parseInt(pay, 10) : 0 } };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('가정값 저장됨'); render();
+    const ch = changedOf({ ret: ret / 100, doyakEnd: de, doyakPay: pay ? parseInt(pay, 10) : 0 }, asOf());
+    await stPut(() => ({ assetSc: { ...asOf(), ...ch } })); toast('가정값 저장됨'); render();
   }),
-  cfDelSav: el => run(async () => { const c = cfOf(); await cfPut({ ...c, savings: c.savings.filter((e, i) => i !== +el.dataset.i) }); }),
+  cfDelSav: el => run(async () => { const { from } = cfOf().savings[+el.dataset.i]; await cfPut(c => ({ savings: c.savings.filter(e => e.from !== from) })); }),
   cfAddLump: () => run(async () => {
     const date = $('#cfLDate').value, name = $('#cfLName').value.trim(), v = $('#cfLAmt').value.replace(/[,\s]/g, '');
     if (!date) throw new Error('날짜를 입력하세요');
     if (!/^-?\d+$/.test(v) || !+v) throw new Error('금액을 숫자로 입력하세요 (나갈 돈은 - 로)');
-    const c = cfOf(); await cfPut({ ...c, lumps: [...c.lumps, { date, name, amount: parseInt(v, 10) }] }); toast('목돈 줄 추가됨');
+    await cfPut(c => ({ lumps: [...c.lumps, { date, name, amount: parseInt(v, 10) }] })); toast('목돈 줄 추가됨');
   }),
-  cfDelLump: el => run(async () => { const c = cfOf(); await cfPut({ ...c, lumps: c.lumps.filter((e, i) => i !== +el.dataset.i) }); }),
+  cfDelLump: el => run(async () => { const e = cfOf().lumps[+el.dataset.i]; await cfPut(c => { const k = c.lumps.findIndex(x => x.date === e.date && x.name === e.name && x.amount === e.amount); return { lumps: c.lumps.filter((x, i) => i !== k) }; }); }),
   saveOnnuriSnap: () => run(async () => {
     const date = $('#onDate').value, v = $('#onBal').value.replace(/\D/g, ''), balance = v === '' ? NaN : parseInt(v, 10);
     if (!date) throw new Error('날짜를 입력하세요');
     if (isNaN(balance)) throw new Error('잔액을 숫자로 입력하세요');
-    const onnuriSnaps = [...(state.settings.onnuriSnaps || []).filter(s => s.date !== date), { date, balance }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24);
-    const merged = { ...state.settings, onnuriSnaps };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('잔액 기록됨'); viewAnalysis();
+    await stPut(() => ({ onnuriSnaps: [...(state.settings.onnuriSnaps || []).filter(s => s.date !== date), { date, balance }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24) })); toast('잔액 기록됨'); viewAnalysis();
   }),
   useBankAuto: el => run(async () => {   // 이 결제 기간에 직접 입력한 통장 잔액을 지우고 은행 거래내역 잔액을 쓰게 함
     const from = el.dataset.from || '', to = el.dataset.to, inWin = d => (!from || d >= from) && d < to;
     const mine = (state.settings.bankSnaps || []).filter(s => inWin(s.date)); if (!mine.length) return;
     if (!confirm(`이 결제 기간에 직접 입력한 통장 잔액 ${mine.length}건(${mine.map(s => s.date.slice(5).replace('-', '.')).join(', ')})을 지우고 은행 거래내역 잔액을 쓸까요?`)) return;
-    const merged = { ...state.settings, bankSnaps: (state.settings.bankSnaps || []).filter(s => !inWin(s.date)) };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('통장 기록으로 변경됨'); viewAnalysis();
+    await stPut(() => ({ bankSnaps: (state.settings.bankSnaps || []).filter(s => !inWin(s.date)) })); toast('통장 기록으로 변경됨'); viewAnalysis();
   }),
   saveBankSnap: () => run(async () => {
     const date = $('#bkDate').value, v = $('#bkBal').value.replace(/[,\s]/g, '');
     if (!date) throw new Error('날짜를 입력하세요');
     if (!/^-?\d+$/.test(v)) throw new Error('잔액을 숫자로 입력하세요 (마이너스는 - 로)');
-    const bankSnaps = [...(state.settings.bankSnaps || []).filter(s => s.date !== date), { date, balance: parseInt(v, 10) }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24);
-    const merged = { ...state.settings, bankSnaps };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('잔액 기록됨'); viewAnalysis();
+    await stPut(() => ({ bankSnaps: [...(state.settings.bankSnaps || []).filter(s => s.date !== date), { date, balance: parseInt(v, 10) }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24) })); toast('잔액 기록됨'); viewAnalysis();
   }),
   saveSnap: () => run(async () => {
     const num = id => { const v = $(id).value.replace(/\D/g, ''); return v === '' ? NaN : parseInt(v, 10); };
     const date = $('#ppDate').value, charge = num('#ppCharge'), cashback = num('#ppCb');
     if (!date) throw new Error('날짜를 입력하세요');
     if (isNaN(charge) || isNaN(cashback) || charge < 0 || cashback < 0) throw new Error('충전 잔액과 캐시백 잔액을 숫자로 입력하세요');
-    const snaps = [...(state.settings.prepaidSnaps || []).filter(s => s.date !== date), { date, charge, cashback }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24);
-    const merged = { ...state.settings, prepaidSnaps: snaps };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged }; toast('잔액 기록됨'); render();
+    await stPut(() => ({ prepaidSnaps: [...(state.settings.prepaidSnaps || []).filter(s => s.date !== date), { date, charge, cashback }].sort((a, b) => a.date < b.date ? -1 : 1).slice(-24) })); toast('잔액 기록됨'); render();
   }),
   addRule: () => run(async () => {
     const cat = $('#rCat').value; if (!cat) throw new Error('대분류를 선택하세요');
@@ -1790,9 +1781,8 @@ handlers.impGo = () => run(async () => {
     parts.push(`금액 수정 ${auo.length}건`);
   }
   if (nRec || dBals.length) {   // 확정 기록 + 은행 잔액(날짜별 마지막 거래 후 잔액)을 설정에 저장
-    const nd = new Set(dBals.map(b => b.date)), bankAuto = [...(state.settings.bankAuto || []).filter(b => !nd.has(b.date)), ...dBals].sort((a, b) => a.date < b.date ? -1 : 1).slice(-400);
-    const merged = { ...state.settings, payRecords: { ...(state.settings.payRecords || {}), ...recs }, bankAuto };
-    await backend.saveSettings(merged); state.settings = { ...DEFAULT_SETTINGS, ...merged };
+    const nd = new Set(dBals.map(b => b.date));
+    await stPut(() => ({ payRecords: { ...(state.settings.payRecords || {}), ...recs }, bankAuto: [...(state.settings.bankAuto || []).filter(b => !nd.has(b.date)), ...dBals].sort((a, b) => a.date < b.date ? -1 : 1).slice(-400) }));
     if (nRec) parts.push(`카드 결제 확정 기록 ${nRec}건`); if (dBals.length) parts.push(`통장 잔액 ${dBals[dBals.length - 1].date.slice(5).replace('-', '.')}까지`);
   }
   if (state.imp.asset) { state.asset = await backend.saveAsset(state.imp.asset); state.assetErr = ''; parts.push('자산 데이터 저장'); }
